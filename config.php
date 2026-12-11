@@ -21,7 +21,9 @@ function db(): PDO
         $pdo = new PostgresCompatPDO($connection['dsn'], $connection['user'], $connection['password'], [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
+            // O pooler transaccional pode trocar o backend entre prepare e execute.
+            // A emulação no cliente evita statements nomeados órfãos (SQLSTATE 26000).
+            PDO::ATTR_EMULATE_PREPARES => true,
         ]);
         // O esquema Supabase é mantido fora do bootstrap; nenhuma DDL ou migração
         // de dados deve ser executada automaticamente durante uma requisição.
