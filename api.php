@@ -92,6 +92,14 @@ try {
             ]);
             break;
 
+        case 'public_bootstrap':
+            json_response([
+                'success' => true,
+                'config' => read_app_config($pdo),
+                'ubs' => all_ubs($pdo, false)
+            ]);
+            break;
+
         case 'save_patient':
             save_patient($pdo, body_json());
             break;
@@ -1028,7 +1036,16 @@ function asaas_webhook(PDO $pdo): never {
 
 function professional_cancel_subscription(PDO $pdo): never { $s=require_professional();$q=$pdo->prepare('UPDATE assinaturas_profissionais SET status=\'cancelada\',fim=CURDATE() WHERE profissional_id=? AND status IN (\'pendente\',\'ativa\')');$q->execute([$s['id']]);json_response(['success'=>true,'message'=>'Assinatura cancelada.']);}
 
-function get_app_config(PDO $pdo): never { $row=$pdo->query('SELECT id,modo,nome_exibicao AS nomeExibicao,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,apresentacao,logo_arquivo AS logoArquivo,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria FROM configuracao_app WHERE id=1')->fetch(); json_response(['success'=>true,'config'=>$row ?: ['modo'=>'ubs','nomeExibicao'=>'Acessa+ Saúde']]); }
+function read_app_config(PDO $pdo): array
+{
+    $row = $pdo->query('SELECT id,modo,nome_exibicao AS nomeExibicao,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,apresentacao,logo_arquivo AS logoArquivo,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria FROM configuracao_app WHERE id=1')->fetch();
+    return $row ?: ['modo'=>'ubs','nomeExibicao'=>'Acessa+ Saúde'];
+}
+
+function get_app_config(PDO $pdo): never
+{
+    json_response(['success'=>true,'config'=>read_app_config($pdo)]);
+}
 function update_app_config(PDO $pdo, array $data): never { $session=require_admin();if($session['tipo']!=='desenvolvedor')json_response(['success'=>false,'message'=>'Somente o desenvolvedor pode alterar o modo do sistema.'],403);$modo=required_string($data,'modo');if(!in_array($modo,['ubs','profissional'],true))json_response(['success'=>false,'message'=>'Modo inválido.'],422);$nome=required_string($data,'nome_exibicao');$campos=['especialidade','registro_profissional','telefone','whatsapp','endereco','modalidade','apresentacao','logo_arquivo','cor_primaria','cor_secundaria'];$vals=[];foreach($campos as $campo)$vals[]=trim((string)($data[$campo]??''))?:null;$valor=$data['valor_consulta']??null;$q=$pdo->prepare('UPDATE configuracao_app SET modo=?,nome_exibicao=?,especialidade=?,registro_profissional=?,telefone=?,whatsapp=?,endereco=?,modalidade=?,valor_consulta=?,apresentacao=?,logo_arquivo=?,cor_primaria=COALESCE(?,cor_primaria),cor_secundaria=COALESCE(?,cor_secundaria) WHERE id=1');$q->execute([$modo,$nome,$vals[0],$vals[1],$vals[2],$vals[3],$vals[4],$vals[5],$valor!==''?$valor:null,$vals[6],$vals[7],$vals[8],$vals[9]]);audit_event($pdo,'configuracao_modo_atualizada','configuracao_app','1',['modo'=>$modo]);get_app_config($pdo);}
 
 function save_patient(PDO $pdo, array $data): never

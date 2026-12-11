@@ -244,14 +244,10 @@ async function carregarDados() {
 
     try {
 
-        const configData = await apiWithTransientRetry("get_app_config");
-        appConfig = configData.config || appConfig;
+        const data = await apiWithTransientRetry("public_bootstrap");
+        appConfig = data.config || appConfig;
         aplicarConfiguracaoApp();
-        const data =
-            await apiWithTransientRetry("get_ubs");
-
-        ubsList =
-            data.ubs || [];
+        ubsList = data.ubs || [];
         databaseReady = true;
 
         const paciente =
