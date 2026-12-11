@@ -463,3 +463,97 @@ body:has(#portalChooserSection:not(.hidden)) .site-footer p { color: rgba(255,25
 .patient-storage-notice strong{color:#16474b}
 @media(max-width:1050px){.patient-workspace{grid-template-columns:1fr}.patient-directory,.patient-profile{width:100%}}
 @media(max-width:600px){.patient-directory,.patient-profile{padding:14px;border-radius:14px}.patient-list-card{align-items:flex-start;flex-direction:column}.patient-list-card .btn{width:100%}.patient-detail-grid,.patient-inline-form{grid-template-columns:1fr}.patient-detail-wide{grid-column:auto}.patient-profile-heading h3{font-size:19px}.patient-profile-tabs button{padding:9px 10px}.patient-form-actions{flex-wrap:wrap}}
+
+/* Portal profissional: navegação lateral fixa, estados pastel e painel personalizável. */
+.app-shell.professional-mode .professional-tabs{display:none}
+.app-shell.professional-mode .sidebar{overflow-y:auto;scrollbar-width:thin}
+.app-shell.professional-mode .sidebar-note{display:none}
+.professional-side-nav{display:flex;flex-direction:column;gap:5px}
+.professional-side-nav .nav-item{position:relative;min-height:43px}
+.professional-side-nav .nav-icon{flex:none}
+.professional-nav-count{display:inline-grid;place-items:center;min-width:20px;height:20px;margin-left:auto;padding:0 6px;border-radius:20px;background:#f3bd82;color:#553617;font-size:10px;font-weight:900;font-style:normal}
+.professional-notification-item{padding-right:10px}
+
+.clinic-dashboard-actions{display:flex;align-items:flex-start;gap:9px;flex-wrap:wrap}
+.clinic-dashboard-customizer{position:relative;z-index:5}
+.clinic-dashboard-customizer>summary{list-style:none;padding:11px 14px;border:1px solid #cde6e4;border-radius:10px;background:#f4fbfa;color:#087c7f;font-size:13px;font-weight:800;cursor:pointer;white-space:nowrap}
+.clinic-dashboard-customizer>summary::-webkit-details-marker{display:none}
+.clinic-dashboard-customizer[open]>summary{background:#e5f6f3;border-color:#9bd8d1}
+.clinic-dashboard-customizer>p,.clinic-dashboard-preferences,.clinic-dashboard-customizer>button{position:absolute;right:0;width:min(340px,calc(100vw - 38px));background:#fff}
+.clinic-dashboard-customizer>p{top:48px;margin:0;padding:15px 15px 5px;border:1px solid #d8e9e8;border-bottom:0;border-radius:14px 14px 0 0;color:#6b8587;font-size:12px;line-height:1.45;box-shadow:0 16px 38px rgba(4,79,82,.16)}
+.clinic-dashboard-preferences{top:91px;display:grid;grid-template-columns:1fr 1fr;gap:7px;padding:10px 15px;max-height:min(48vh,330px);overflow:auto;border-left:1px solid #d8e9e8;border-right:1px solid #d8e9e8;box-shadow:0 16px 38px rgba(4,79,82,.16)}
+.clinic-preference-item{display:flex;align-items:center;gap:7px;margin:0;color:#41696b;font-size:11px;line-height:1.25}
+.clinic-preference-item input{flex:none;width:15px;height:15px;margin:0;accent-color:#0b9f9f}
+.clinic-dashboard-customizer>button{top:calc(91px + min(48vh,330px));width:min(340px,calc(100vw - 38px));border:1px solid #d8e9e8;border-top:0;border-radius:0 0 14px 14px;text-align:left;box-shadow:0 16px 38px rgba(4,79,82,.16)}
+.is-dashboard-hidden{display:none!important}
+
+.clinic-indicator{min-height:158px;padding:18px 18px 16px 68px;border-radius:18px;background:linear-gradient(145deg,#fff 0%,#f6fbfb 100%);box-shadow:0 7px 20px rgba(4,79,82,.045)}
+.clinic-indicator:hover,.clinic-indicator:focus-visible{box-shadow:0 14px 30px rgba(4,79,82,.12)}
+.clinic-indicator strong{font-size:26px;letter-spacing:-.03em}
+.clinic-indicator small{font-size:11px}
+.clinic-charts-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(280px,.8fr);gap:16px;margin:20px 0 14px}
+.clinic-chart-card{min-width:0;padding:18px 19px;border:1px solid #dcebea;border-radius:18px;background:linear-gradient(145deg,#fff,#f8fcfb);box-shadow:0 8px 22px rgba(4,79,82,.045)}
+.clinic-chart-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;min-height:58px}
+.clinic-chart-heading h4{margin:4px 0;color:#07585d;font-size:16px}
+.clinic-chart-heading p{margin:0;color:#71898b;font-size:11px;line-height:1.4}
+.clinic-chart-period{display:flex;flex:none;gap:3px;padding:3px;border-radius:10px;background:#eef7f6}
+.clinic-chart-period button{border:0;border-radius:8px;padding:7px 9px;background:transparent;color:#557477;font-size:10px;font-weight:800;cursor:pointer}
+.clinic-chart-period button.active{background:#fff;color:#087c7f;box-shadow:0 2px 6px rgba(4,79,82,.1)}
+.clinic-attendance-chart{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;min-height:158px;margin:9px 0 0;padding:10px 4px 0;border-bottom:1px solid #dce9e8}
+.clinic-chart-column-wrap{display:grid;grid-template-rows:132px 20px;justify-items:center;min-width:0}
+.clinic-chart-column{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;width:100%;height:132px;padding:15px 2px 0;border:0;background:transparent;cursor:pointer}
+.clinic-chart-column:focus-visible{outline:2px solid #0b9f9f;outline-offset:2px;border-radius:6px}
+.clinic-chart-total{position:absolute;top:0;color:#426b6c;font-size:10px;font-weight:800}
+.clinic-chart-stack{display:flex;flex-direction:column;justify-content:flex-end;width:min(34px,78%);min-height:3px;overflow:hidden;border-radius:7px 7px 0 0;background:#eff6f5;transition:height .2s ease}
+.clinic-chart-stack i{display:block;flex:none;min-height:2px}
+.segment-attended,.legend-attended{background:#b9dbf4}
+.segment-no-show,.legend-no-show{background:#f2d4a7}
+.segment-waiting,.legend-waiting{background:#d9c8ef}
+.segment-booked,.legend-booked{background:#bde5dd}
+.segment-canceled{background:#f0c6c9}
+.clinic-chart-column-wrap>small{overflow:hidden;max-width:100%;color:#728a8c;font-size:9px;text-overflow:ellipsis;white-space:nowrap}
+.clinic-chart-legend{display:flex;flex-wrap:wrap;gap:9px;margin-top:11px;color:#6c8587;font-size:10px}
+.clinic-chart-legend span{display:inline-flex;align-items:center;gap:5px}
+.clinic-chart-legend i{display:inline-block;width:9px;height:9px;border-radius:3px}
+.clinic-status-chart{display:grid;gap:7px;margin-top:10px}
+.clinic-status-row{display:grid;grid-template-columns:minmax(110px,1fr) minmax(55px,1.2fr) 28px;align-items:center;gap:9px;width:100%;padding:8px 9px;border:1px solid transparent;border-radius:10px;background:#fff;text-align:left;cursor:pointer;transition:background .16s,border-color .16s}
+.clinic-status-row:hover,.clinic-status-row:focus-visible{border-color:#c8e5e2;background:#f1f9f8;outline:none}
+.clinic-status-name{color:#547174;font-size:11px;line-height:1.25}
+.clinic-status-row strong{color:#07585d;text-align:right;font-size:13px}
+.clinic-status-track{height:8px;overflow:hidden;border-radius:20px;background:#eef4f3}
+.clinic-status-track i{display:block;height:100%;border-radius:inherit;background:#bde5dd}
+.status-waiting .clinic-status-track i{background:#d9c8ef}
+.status-attended .clinic-status-track i{background:#b9dbf4}
+.status-no-show .clinic-status-track i{background:#f2d4a7}
+.status-canceled .clinic-status-track i{background:#f0c6c9}
+.status-waitlist .clinic-status-track i{background:#bfe9d3}
+.clinic-dashboard-footer{padding-top:5px}
+
+/* Estados da agenda: os pedidos em confirmação e a fila de espera são entidades distintas. */
+.calendar-event.attended{background:#dcecff;color:#24628f}
+.calendar-event.no-show{background:#fff0d9;color:#8c5d13;border:1px solid #f3dfbd}
+.calendar-event.waiting{background:#f1e9fb;color:#67478d;border:1px solid #e2d5f2}
+.calendar-event.scheduled{background:#e4f4ef;color:#22735f}
+.calendar-event.canceled{background:#ffe3e4;color:#ad3945}
+.calendar-event.blocked{background:#eceff0;color:#607275}
+#professionalCalendar .calendar-cell.has-no-show{background:#fff9f0}
+#professionalCalendar .calendar-cell.has-canceled{background:#fff7f7}
+.calendar-dot.no-show{background:#e7b96e}
+.calendar-dot.waiting{background:#b7a1d5}
+.calendar-dot.waitlist{background:#84cda8}
+.clinic-appointment.status-atendida{border-color:#d0e3f4;background:#f5faff}
+.clinic-appointment.status-faltou{border-color:#f0dbb8;background:#fffaf1}
+.clinic-appointment.status-solicitada{border-color:#e0d4f0;background:#fbf8ff}
+.clinic-appointment.status-agendada,.clinic-appointment.status-confirmada{border-color:#cce7df;background:#f7fcfa}
+.clinic-appointment.status-cancelada{border-color:#f0d1d3;background:#fff8f8}
+.clinic-waitlist-card{border-color:#c8e7d7!important;border-left:4px solid #84cda8!important;background:linear-gradient(120deg,#f2fbf6,#fff)!important}
+
+@media(max-width:900px){.clinic-charts-grid{grid-template-columns:1fr}.clinic-indicators-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:800px){#professionalSideNav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.professional-side-nav .nav-item{justify-content:flex-start;gap:7px;min-width:0;padding:9px 8px;font-size:11px;line-height:1.2}.professional-side-nav .nav-icon{width:21px!important;font-size:17px!important}.professional-nav-count{min-width:18px;height:18px;padding:0 4px}.app-shell.professional-mode main{padding:16px}.clinic-indicators-heading{align-items:flex-start}.clinic-dashboard-actions{justify-content:flex-end}.clinic-charts-grid{gap:12px}}
+@media(max-width:560px){.clinic-indicators-grid{grid-template-columns:1fr}.clinic-dashboard-actions{width:100%;justify-content:space-between}.clinic-dashboard-customizer>summary{padding:10px}.clinic-chart-card{padding:15px 12px}.clinic-chart-heading{flex-direction:column}.clinic-chart-period{align-self:flex-end}.clinic-attendance-chart{gap:4px;padding-right:0;padding-left:0}.clinic-chart-column-wrap{grid-template-rows:120px 18px}.clinic-chart-column{height:120px}.clinic-chart-legend{gap:6px}.clinic-status-row{grid-template-columns:minmax(100px,1fr) minmax(45px,.9fr) 25px;gap:7px;padding:7px 5px}.clinic-status-name{font-size:10px}.clinic-indicator{min-height:132px}.professional-side-nav .nav-item{padding:8px 6px;font-size:10px}.professional-side-nav .nav-icon{width:18px!important}.clinic-agenda-filter{max-width:none}}
+
+.clinic-dashboard-customizer-panel{position:absolute;top:calc(100% + 8px);right:0;width:min(360px,calc(100vw - 38px));max-height:min(70vh,510px);overflow:auto;padding:13px 14px;border:1px solid #d8e9e8;border-radius:14px;background:#fff;box-shadow:0 16px 38px rgba(4,79,82,.16)}
+.clinic-dashboard-customizer-panel>p{margin:0 0 8px;color:#6b8587;font-size:12px;line-height:1.45}
+.clinic-dashboard-customizer-panel .clinic-dashboard-preferences{position:static;right:auto;top:auto;display:grid;width:auto;max-height:none;overflow:visible;grid-template-columns:1fr 1fr;gap:7px;padding:4px 0 12px;border:0;box-shadow:none}
+.clinic-dashboard-customizer-panel>button{position:static;top:auto;right:auto;width:auto;border:0;box-shadow:none}
+.legend-canceled{background:#f0c6c9}
