@@ -33,4 +33,12 @@ if (!str_contains($api, 'normalize_agenda_block_times(')) {
     throw new RuntimeException('O handler da API deve usar a normalização de intervalos testada.');
 }
 
+$script = file_get_contents(__DIR__ . '/../script.js');
+if (!str_contains($script, 'function normalizarBloqueioAgenda(')
+    || !str_contains($script, '.map(normalizarBloqueioAgenda)')
+    || !str_contains($script, 'b.datainicio')
+    || !str_contains($script, 'b.horainicio')) {
+    throw new RuntimeException('A interface deve normalizar aliases PostgreSQL dos campos de bloqueio.');
+}
+
 echo "Professional agenda block tests: OK\n";
