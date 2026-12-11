@@ -260,6 +260,25 @@ function valid_date(string $date): bool
     return $d && $d->format('Y-m-d') === $date;
 }
 
+/** Normaliza intervalos de bloqueio; 00:00–00:00 significa o dia inteiro. */
+function normalize_agenda_block_times(string $start, string $end): ?array
+{
+    $pattern = '/^([01]\d|2[0-3]):[0-5]\d$/';
+    if (!preg_match($pattern, $start) || !preg_match($pattern, $end)) {
+        return null;
+    }
+
+    if ($start === '00:00' && $end === '00:00') {
+        return ['start' => '00:00', 'end' => '23:59'];
+    }
+
+    if ($end <= $start) {
+        return null;
+    }
+
+    return ['start' => $start, 'end' => $end];
+}
+
 function is_holiday(string $date): bool
 {
     $md = date('m-d', strtotime($date));

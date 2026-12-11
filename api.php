@@ -906,7 +906,25 @@ function professional_update_appointment(PDO $pdo,array $data): never {
 function professional_agenda_types(PDO $pdo): never {$s=require_professional();$q=$pdo->prepare('SELECT id,nome,duracao_minutos AS duracaoMinutos,ativo FROM tipos_atendimento_profissionais WHERE profissional_id=? ORDER BY nome');$q->execute([$s['id']]);json_response(['success'=>true,'types'=>$q->fetchAll()]);}
 function professional_save_agenda_type(PDO $pdo,array $d): never {$s=require_professional();$name=trim((string)($d['nome']??''));$duration=(int)($d['duracao_minutos']??0);$id=(int)($d['id']??0);$active=filter_var($d['ativo']??true,FILTER_VALIDATE_BOOLEAN);if($name===''||strlen($name)>120||$duration<5||$duration>240)json_response(['success'=>false,'message'=>'Nome ou duração inválidos (5–240 minutos).'],422);if($id){$q=$pdo->prepare('UPDATE tipos_atendimento_profissionais SET nome=?,duracao_minutos=?,ativo=? WHERE id=? AND profissional_id=?');$q->execute([$name,$duration,$active,$id,$s['id']]);if(!$q->rowCount()){$q=$pdo->prepare('SELECT id FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=?');$q->execute([$id,$s['id']]);if(!$q->fetchColumn())json_response(['success'=>false,'message'=>'Tipo não encontrado.'],404);}}else{$q=$pdo->prepare('INSERT INTO tipos_atendimento_profissionais (profissional_id,nome,duracao_minutos,ativo) VALUES (?,?,?,?)');$q->execute([$s['id'],$name,$duration,$active]);$id=(int)$pdo->lastInsertId();}json_response(['success'=>true,'id'=>$id]);}
 function professional_agenda_blocks(PDO $pdo): never {$s=require_professional();$start=trim((string)($_GET['inicio']??''));$end=trim((string)($_GET['fim']??''));if(!valid_date($start)||!valid_date($end)||$end<$start)json_response(['success'=>false,'message'=>'Intervalo de datas inválido.'],422);$q=$pdo->prepare('SELECT id,data_inicio AS dataInicio,data_fim AS dataFim,hora_inicio AS horaInicio,hora_fim AS horaFim,motivo FROM bloqueios_agenda_profissionais WHERE profissional_id=? AND data_inicio<=? AND data_fim>=? ORDER BY data_inicio,hora_inicio');$q->execute([$s['id'],$end,$start]);json_response(['success'=>true,'blocks'=>$q->fetchAll()]);}
-function professional_save_agenda_block(PDO $pdo,array $d): never {$s=require_professional();$a=trim((string)($d['data_inicio']??''));$b=trim((string)($d['data_fim']??$a));$x=trim((string)($d['hora_inicio']??''));$y=trim((string)($d['hora_fim']??''));$why=trim((string)($d['motivo']??''));if(!valid_date($a)||!valid_date($b)||$b<$a||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$x)||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$y)||$y<=$x||$why===''||strlen($why)>160)json_response(['success'=>false,'message'=>'Dados ou intervalo do bloqueio inválidos.'],422);$q=$pdo->prepare('INSERT INTO bloqueios_agenda_profissionais (profissional_id,data_inicio,data_fim,hora_inicio,hora_fim,motivo) VALUES (?,?,?,?,?,?)');$q->execute([$s['id'],$a,$b,$x,$y,$why]);json_response(['success'=>true,'id'=>(int)$pdo->lastInsertId()]);}
+function professional_save_agenda_block(PDO $pdo,array $d): never
+{
+    $s = require_professional();
+    $a = trim((string)($d['data_inicio'] ?? ''));
+    $b = trim((string)($d['data_fim'] ?? $a));
+    $times = normalize_agenda_block_times(
+        trim((string)($d['hora_inicio'] ?? '')),
+        trim((string)($d['hora_fim'] ?? ''))
+    );
+    $why = trim((string)($d['motivo'] ?? ''));
+
+    if (!valid_date($a) || !valid_date($b) || $b < $a || $times === null || $why === '' || strlen($why) > 160) {
+        json_response(['success' => false, 'message' => 'Dados ou intervalo do bloqueio inválidos.'], 422);
+    }
+
+    $q = $pdo->prepare('INSERT INTO bloqueios_agenda_profissionais (profissional_id,data_inicio,data_fim,hora_inicio,hora_fim,motivo) VALUES (?,?,?,?,?,?)');
+    $q->execute([$s['id'], $a, $b, $times['start'], $times['end'], $why]);
+    json_response(['success' => true, 'id' => (int)$pdo->lastInsertId()]);
+}
 function professional_delete_agenda_block(PDO $pdo,array $d): never {$s=require_professional();$id=(int)($d['id']??0);if(!$id)json_response(['success'=>false,'message'=>'Bloqueio inválido.'],422);$q=$pdo->prepare('DELETE FROM bloqueios_agenda_profissionais WHERE id=? AND profissional_id=?');$q->execute([$id,$s['id']]);if(!$q->rowCount())json_response(['success'=>false,'message'=>'Bloqueio não encontrado.'],404);json_response(['success'=>true]);}
 function professional_waitlist_offers(PDO $pdo): never {$s=require_professional();$q=$pdo->prepare("SELECT o.id,p.nome,p.telefone,o.data_consulta,o.horario,o.status,o.expira_em,t.nome AS tipoAtendimento FROM ofertas_vaga_profissionais o JOIN pacientes p ON p.id=o.paciente_id LEFT JOIN tipos_atendimento_profissionais t ON t.id=o.tipo_atendimento_id WHERE o.profissional_id=? ORDER BY o.id DESC");$q->execute([$s['id']]);json_response(['success'=>true,'offers'=>$q->fetchAll()]);}
 function professional_waitlist_offer_link(PDO $pdo, array $data): never {
