@@ -50,6 +50,8 @@ let adminSession = null;
 let professionalSession = null;
 let csrfToken = null;
 let professionalPatients = [];
+let clinicPatientsMonthOnly = false;
+let clinicAgendaStatusFilter = "";
 let clinicManagementToken = null;
 let appConfig = {modo:"ubs", nomeExibicao:"Acessa+ Saúde"};
 let editingEmployeeId = null;
@@ -2924,6 +2926,7 @@ async function carregarPortalProfissional(){
         api('professional_me')
     ]);
     const errors=[];
+    let appointmentsForIndicators=[];
 
     if(patientsResult.status==='fulfilled'){
         professionalPatients=Array.isArray(patientsResult.value.patients)?patientsResult.value.patients:[];
@@ -2940,6 +2943,7 @@ async function carregarPortalProfissional(){
 
     if(appointmentsResult.status==='fulfilled'){
         const appointments=Array.isArray(appointmentsResult.value.appointments)?appointmentsResult.value.appointments:[];
+        appointmentsForIndicators=appointments;
         if($('profCountAppointments'))$('profCountAppointments').textContent=appointments.length;
         renderAppointmentsProfissional(appointments);
         renderCalendarioProfissional(appointments);
@@ -2959,18 +2963,82 @@ async function carregarPortalProfissional(){
         errors.push(profileResult.status==='rejected'?profileResult.reason:new Error('Não foi possível carregar o perfil profissional.'));
     }
 
+    await atualizarIndicadoresClinica(appointmentsForIndicators,professionalPatients);
     if(errors.length){
         const message=errors.find(error=>error&&error.message)?.message||'Parte dos dados da clínica não pôde ser carregada.';
         toast(message);
     }
 }
 function renderPatientsProfissional(){
- const box=$('profPatientsList');
- box.innerHTML=professionalPatients.length?professionalPatients.map(p=>`<article class="admin-appointment"><strong>${escapeHTML(p.codigo||'PAC')} — ${escapeHTML(p.nome)}</strong><p>Contato: ${escapeHTML(p.email||'')} • ${escapeHTML(p.telefone||'')} • CPF: ${escapeHTML(formatarCpf(p.cpf||''))}</p><button class="btn secondary" onclick="abrirHistoricoPaciente(${Number(p.id)})">Histórico de consultas</button></article>`).join(''):'<div class="info-box">Nenhum paciente vinculado. Use o Cartão SUS ou cadastre um paciente novo.</div>';
+ const box=$('profPatientsList');if(!box)return;
+ const monthKey=hojeISO().slice(0,7);
+ const rows=clinicPatientsMonthOnly?professionalPatients.filter(p=>String(p.vinculadoEm||'').slice(0,7)===monthKey):professionalPatients;
+ if($('clinicPatientsMonthHint'))$('clinicPatientsMonthHint').classList.toggle('hidden',!clinicPatientsMonthOnly);
+ if($('clinicPatientsAllButton'))$('clinicPatientsAllButton').classList.toggle('hidden',!clinicPatientsMonthOnly);
+ box.innerHTML=rows.length?rows.map(p=>`<article class="admin-appointment"><strong>${escapeHTML(p.codigo||'PAC')} — ${escapeHTML(p.nome)}</strong><p>Contato: ${escapeHTML(p.email||'')} • ${escapeHTML(p.telefone||'')} • CPF: ${escapeHTML(formatarCpf(p.cpf||''))}</p><button class="btn secondary" onclick="abrirHistoricoPaciente(${Number(p.id)})">Histórico de consultas</button></article>`).join(''):clinicPatientsMonthOnly?'<div class="info-box">Não há pacientes vinculados à clínica neste mês.</div>':'<div class="info-box">Nenhum paciente vinculado. Use o Cartão SUS ou cadastre um paciente novo.</div>';
+}
+function mostrarTodosPacientesClinica(){clinicPatientsMonthOnly=false;renderPatientsProfissional();}
+function clinicDateISO(date){return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;}
+function clinicMoney(value){return `R$ ${Number(value||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}`;}
+async function atualizarIndicadoresClinica(list,patients){
+ const today=hojeISO(),monthStart=`${today.slice(0,7)}-01`,now=new Date();
+ const todayRows=list.filter(a=>a.data===today);
+ const attended=todayRows.filter(a=>a.status==='atendida').length;
+ const noShow=todayRows.filter(a=>a.status==='faltou').length;
+ const canceled=todayRows.filter(a=>a.status==='cancelada').length;
+ const attendanceBase=attended+noShow;
+ const upcoming=list.filter(a=>!['cancelada','faltou','atendida'].includes(a.status||'')&&`${a.data||''} ${(a.horario||'').slice(0,5)}`>=`${today} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`).sort((a,b)=>`${a.data} ${a.horario}`.localeCompare(`${b.data} ${b.horario}`));
+ const nextDate=upcoming[0]?.data||today;
+ const weekStart=new Date(now);weekStart.setDate(now.getDate()-((now.getDay()+6)%7));
+ const [financeResult,waitlistResult]=await Promise.allSettled([
+  api('professional_finance',{params:{inicio:monthStart,fim:today}}),
+  api('professional_waitlist')
+ ]);
+ let payments=[];
+ if(financeResult.status==='fulfilled')payments=financeResult.value.payments||[];
+ const received=payments.reduce((sum,p)=>sum+Number(p.valor||0),0);
+ const dayRevenue=payments.filter(p=>String(p.data||'').slice(0,10)===today).reduce((sum,p)=>sum+Number(p.valor||0),0);
+ const weekRevenue=payments.filter(p=>{const d=String(p.data||'').slice(0,10);return d>=clinicDateISO(weekStart)&&d<=today;}).reduce((sum,p)=>sum+Number(p.valor||0),0);
+ const pending=list.filter(a=>!['cancelada','faltou'].includes(a.status||'')&&!['pago','dispensado'].includes(a.pagamentoStatus||'')).reduce((sum,a)=>sum+Math.max(0,Number(a.valor||professionalSession?.valorConsulta||0)),0);
+ const newPatients=patients.filter(p=>String(p.vinculadoEm||'').slice(0,7)===today.slice(0,7)).length;
+ const values={clinicMetricAttended:attended,clinicMetricCanceled:canceled,clinicMetricNoShow:noShow,clinicMetricAttendanceRate:attendanceBase?`${Math.round(attended/attendanceBase*100)}%`:'—',clinicMetricRevenueDay:clinicMoney(dayRevenue),clinicMetricRevenueWeek:clinicMoney(weekRevenue),clinicMetricRevenueMonth:financeResult.status==='fulfilled'?clinicMoney(received):'—',clinicMetricPending:clinicMoney(pending),clinicMetricNewPatients:newPatients,clinicMetricUpcoming:upcoming.length,clinicMetricWaitlist:waitlistResult.status==='fulfilled'?(waitlistResult.value.waitlist||[]).length:'—'};
+ for(const [id,value] of Object.entries(values)){const el=$(id);if(el)el.textContent=String(value);}
+}
+function alterarFiltroAgendaClinica(status){clinicAgendaStatusFilter=status||'';renderAppointmentsProfissional(window.professionalAppointments||[]);}
+function abrirListaIndicadorClinica(indicator){
+ clinicPatientsMonthOnly=false;
+ const today=hojeISO();
+ if(['realizadas','canceladas','faltas','comparecimento','proximos'].includes(indicator)){
+  let target=today;
+  clinicAgendaStatusFilter={realizadas:'atendida',canceladas:'cancelada',faltas:'faltou',comparecimento:'encerradas',proximos:''}[indicator];
+  if(indicator==='proximos'){
+   const now=new Date();const next=(window.professionalAppointments||[]).filter(a=>!['cancelada','faltou','atendida'].includes(a.status||'')&&`${a.data||''} ${(a.horario||'').slice(0,5)}`>=`${today} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`).sort((a,b)=>`${a.data} ${a.horario}`.localeCompare(`${b.data} ${b.horario}`))[0];
+   if(next?.data)target=next.data;
+  }
+  agendaDiaAtual=target;agendaMesAtual=new Date(`${target}T12:00:00`);
+  if($('clinicAgendaStatusFilter'))$('clinicAgendaStatusFilter').value=clinicAgendaStatusFilter;
+  abrirPortalProfissional('agenda');return;
+ }
+ if(indicator==='novos-pacientes'){
+  clinicPatientsMonthOnly=true;abrirPortalProfissional('pacientes');return;
+ }
+ if(indicator==='espera'){
+  abrirPortalProfissional('agenda');setTimeout(()=>{const el=$('profWaitlistList');el?.scrollIntoView({behavior:'smooth',block:'center'});},500);return;
+ }
+ if(['receita-dia','receita-semana','receita-mes','pendentes'].includes(indicator)){
+  const end=today;let start=today;
+  if(indicator==='receita-semana'){const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));start=clinicDateISO(d);}
+  if(indicator==='receita-mes')start=`${today.slice(0,7)}-01`;
+  if($('finInicio'))$('finInicio').value=indicator==='pendentes'?'':start;
+  if($('finFim'))$('finFim').value=indicator==='pendentes'?'':end;
+  if($('finForma'))$('finForma').value='';
+  abrirPortalProfissional('financeiro');
+  if(indicator==='pendentes')setTimeout(()=>$('financeAppointmentsList')?.scrollIntoView({behavior:'smooth',block:'start'}),500);
+ }
 }
 function statusConsultaLabel(s){return ({solicitada:'Solicitada',agendada:'Agendada',confirmada:'Confirmada',atendida:'Atendida',cancelada:'Cancelada',faltou:'Não compareceu'}[s]||s||'');}
 function escapeAttr(v){return escapeHTML(v).replaceAll('`','&#096;');}
-function renderAppointmentsProfissional(list){const box=$('profAppointmentsList');if(!box)return;const selected=agendaDiaAtual;const filtered=selected?list.filter(a=>a.data===selected):list;box.innerHTML=filtered.length?filtered.map(a=>{const status=a.status||'confirmada';return `<article class="admin-appointment clinic-appointment status-${escapeAttr(status)}"><div class="appointment-topline"><strong>${escapeHTML(a.paciente)}</strong><span class="status confirmado">${statusConsultaLabel(status)}</span></div><p>${escapeHTML(formatarDataBR(a.data))} às ${escapeHTML(a.horario)} • ${escapeHTML(a.telefone||'')}</p><p>${escapeHTML(a.assunto||'Sem assunto')}</p><p class="notification-planned">${status==='solicitada'?'Aguardando confirmação da clínica':'Confirmação registrada'}</p><div class="appointment-actions">${status==='solicitada'?`<button class="btn primary" onclick="confirmarSolicitacaoClinica('${escapeAttr(a.id)}')">Confirmar solicitação</button>`:''}<button class="btn secondary" onclick="reagendarConsulta('${escapeAttr(a.id)}','${escapeAttr(a.data)}','${escapeAttr(a.horario)}')">Reagendar</button><button class="btn danger" onclick="cancelarConsultaProfissional('${escapeAttr(a.id)}')">Cancelar</button><button class="btn secondary" onclick="enviarConfirmacaoWhatsApp('${escapeAttr(a.id)}')">Confirmação WhatsApp</button></div></article>`;}).join(''):'<div class="info-box">Nenhuma consulta para este dia.</div>';window.professionalAppointments=list;}
+function renderAppointmentsProfissional(list){const box=$('profAppointmentsList');if(!box)return;const selected=agendaDiaAtual;let filtered=selected?list.filter(a=>a.data===selected):list;if(clinicAgendaStatusFilter==='encerradas')filtered=filtered.filter(a=>['atendida','faltou'].includes(a.status));else if(clinicAgendaStatusFilter)filtered=filtered.filter(a=>a.status===clinicAgendaStatusFilter);if($('clinicAgendaStatusFilter'))$('clinicAgendaStatusFilter').value=clinicAgendaStatusFilter;box.innerHTML=filtered.length?filtered.map(a=>{const status=a.status||'confirmada';return `<article class="admin-appointment clinic-appointment status-${escapeAttr(status)}"><div class="appointment-topline"><strong>${escapeHTML(a.paciente)}</strong><span class="status confirmado">${statusConsultaLabel(status)}</span></div><p>${escapeHTML(formatarDataBR(a.data))} às ${escapeHTML(a.horario)} • ${escapeHTML(a.telefone||'')}</p><p>${escapeHTML(a.assunto||'Sem assunto')}</p><p class="notification-planned">${status==='solicitada'?'Aguardando confirmação da clínica':'Confirmação registrada'}</p><div class="appointment-actions">${status==='solicitada'?`<button class="btn primary" onclick="confirmarSolicitacaoClinica('${escapeAttr(a.id)}')">Confirmar solicitação</button>`:''}<button class="btn secondary" onclick="reagendarConsulta('${escapeAttr(a.id)}','${escapeAttr(a.data)}','${escapeAttr(a.horario)}')">Reagendar</button><button class="btn danger" onclick="cancelarConsultaProfissional('${escapeAttr(a.id)}')">Cancelar</button><button class="btn secondary" onclick="enviarConfirmacaoWhatsApp('${escapeAttr(a.id)}')">Confirmação WhatsApp</button></div></article>`;}).join(''):'<div class="info-box">Nenhuma consulta para este dia.</div>';window.professionalAppointments=list;}
 function renderCalendarioProfissional(list){const box=$('professionalCalendar');if(!box)return;const y=agendaMesAtual.getFullYear(),m=agendaMesAtual.getMonth(),first=new Date(y,m,1),last=new Date(y,m+1,0),days=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];$('agendaMesTitulo').textContent=first.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});let html=days.map(d=>`<div class="calendar-weekday">${d}</div>`).join('');for(let i=0;i<first.getDay();i++)html+='<div class="calendar-cell empty"></div>';for(let d=1;d<=last.getDate();d++){const iso=`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;const events=list.filter(a=>a.data===iso);const cls=events.some(a=>a.status==='cancelada')?'has-canceled':events.length?'has-confirmed':'';html+=`<button class="calendar-cell ${cls} ${agendaDiaAtual===iso?'selected':''}" onclick="selecionarDiaAgenda('${iso}')"><b>${d}</b><span>${events.length?events.length+' consulta'+(events.length>1?'s':''):''}</span>${events.slice(0,3).map(a=>`<i class="calendar-event ${a.status==='atendida'?'attended':a.status==='cancelada'?'canceled':'confirmed'}">${escapeHTML((a.horario||'').slice(0,5))} ${escapeHTML(a.paciente||'')}</i>`).join('')}</button>`;}box.innerHTML=html;const info=$('agendaDiaSelecionado');if(info)info.innerHTML=agendaDiaAtual?`<strong>Dia selecionado:</strong> ${formatarDataBR(agendaDiaAtual)}. Clique em uma data para ver as consultas.`:'<strong>Selecione um dia</strong> para filtrar as consultas abaixo.';}
 function mudarMesAgenda(delta){agendaMesAtual=new Date(agendaMesAtual.getFullYear(),agendaMesAtual.getMonth()+delta,1);agendaDiaAtual=null;renderCalendarioProfissional(window.professionalAppointments||[]);renderAppointmentsProfissional(window.professionalAppointments||[]);}
 function selecionarDiaAgenda(iso){agendaDiaAtual=agendaDiaAtual===iso?null:iso;const a=window.professionalAppointments||[];renderCalendarioProfissional(a);renderAppointmentsProfissional(a);if($('profAgendaData')&&iso)$('profAgendaData').value=iso;}
