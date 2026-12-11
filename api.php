@@ -14,8 +14,9 @@ try {
     enforce_session_lifetime();
     validate_professional_session($pdo);
     if ($isProfessionalAction) refresh_professional_session_cookie();
-    // As ações da clínica usam autenticação profissional; UBS e demais POSTs mantêm CSRF.
-    $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && $action !== 'public_waitlist_offer' && !str_starts_with((string)$action, 'professional_');
+    // As ações da clínica usam autenticação profissional; novas escritas de ficha também exigem CSRF.
+    $patientWriteActions = ['professional_add_patient_event', 'professional_patient_upload_document'];
+    $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && $action !== 'public_waitlist_offer' && (!str_starts_with((string)$action, 'professional_') || in_array($action, $patientWriteActions, true));
     if ($requiresCsrf) require_csrf();
     switch ($action) {
         case 'csrf_token': json_response(['success'=>true,'csrf_token'=>$_SESSION['_csrf_token'] ?? rotate_csrf_token()]); break;
@@ -43,6 +44,11 @@ try {
         case 'professional_create_patient': professional_create_patient($pdo, body_json()); break;
         case 'professional_update_patient': professional_update_patient($pdo, body_json()); break;
         case 'professional_patient_history': professional_patient_history($pdo); break;
+        case 'professional_patient_events': professional_patient_events($pdo); break;
+        case 'professional_add_patient_event': professional_add_patient_event($pdo, body_json()); break;
+        case 'professional_patient_documents': professional_patient_documents($pdo); break;
+        case 'professional_patient_upload_document': professional_patient_upload_document($pdo); break;
+        case 'professional_patient_document_download': professional_patient_document_download($pdo); break;
         case 'professional_records': professional_records($pdo); break;
         case 'professional_create_record': professional_create_record($pdo, body_json()); break;
         case 'professional_finance': professional_finance($pdo); break;
@@ -561,13 +567,95 @@ function professional_create_patient(PDO $pdo,array $data): never {
 }
 function professional_patient_history(PDO $pdo): never {
     $s=require_professional();$pid=(int)($_GET['patient_id']??0);if(!$pid)json_response(['success'=>false,'message'=>'Paciente não informado.'],422);
-    assert_prof_patient($pdo,$s['id'],$pid);
-    $q=$pdo->prepare("SELECT p.id,p.codigo,p.nome,p.telefone,p.email,p.cpf,p.sus,p.endereco,p.data_nascimento AS nascimento,
-        c.id AS consultaId,c.data_consulta AS data,c.horario,c.assunto,c.valor,c.forma_pagamento AS formaPagamento,c.tipo_cartao AS tipoCartao,c.parcelas,c.recibo_valor AS reciboValor,c.pagamento_status AS pagamentoStatus,c.pago_em AS pagoEm,c.status
-        FROM pacientes p LEFT JOIN consultas_profissionais c ON c.paciente_id=p.id AND c.profissional_id=?
-        WHERE p.id=? ORDER BY c.data_consulta DESC,c.horario DESC");
-    $q->execute([$s['id'],$pid]);$rows=$q->fetchAll();audit_professional_event($pdo,(int)$s['id'],'historico_paciente_consultado','pacientes',(string)$pid,['consultas'=>count($rows)]);
-    json_response(['success'=>true,'patient'=>$rows[0]??null,'appointments'=>$rows]);
+    assert_prof_patient($pdo,(int)$s['id'],$pid);
+    $q=$pdo->prepare('SELECT p.id,p.codigo,p.nome,p.telefone,p.email,p.cpf,p.sus,p.endereco,p.data_nascimento AS nascimento,p.condicoes_saude AS condicoesSaude,p.alergias,p.medicamentos,p.informacoes_adicionais AS informacoesAdicionais FROM pacientes p WHERE p.id=? LIMIT 1');
+    $q->execute([$pid]);$patient=$q->fetch();
+    if(!$patient)json_response(['success'=>false,'message'=>'Paciente não encontrado.'],404);
+    $q=$pdo->prepare('SELECT id AS consultaId,data_consulta AS data,horario,assunto,valor,forma_pagamento AS formaPagamento,tipo_cartao AS tipoCartao,parcelas,recibo_valor AS reciboValor,pagamento_status AS pagamentoStatus,pago_em AS pagoEm,status FROM consultas_profissionais WHERE profissional_id=? AND paciente_id=? ORDER BY data_consulta DESC,horario DESC');
+    $q->execute([$s['id'],$pid]);$appointments=$q->fetchAll();
+    $q=$pdo->prepare('SELECT f.id,f.consulta_id AS consultaId,f.valor,f.forma_pagamento AS formaPagamento,f.tipo_cartao AS tipoCartao,f.parcelas,f.recebido_em AS recebidoEm FROM pagamentos_pacientes f WHERE f.profissional_id=? AND f.paciente_id=? ORDER BY f.recebido_em DESC,f.id DESC');
+    $q->execute([$s['id'],$pid]);$payments=$q->fetchAll();
+    $q=$pdo->prepare('SELECT id,canal,mensagem,enviado_em AS criadoEm FROM relacionamento_contatos WHERE profissional_id=? AND paciente_id=? ORDER BY enviado_em DESC,id DESC');
+    $q->execute([$s['id'],$pid]);$communications=$q->fetchAll();
+    $q=$pdo->prepare('SELECT id,consulta_id AS consultaId,tipo,conteudo,criado_em AS criadoEm FROM prontuarios_profissionais WHERE profissional_id=? AND paciente_id=? ORDER BY criado_em DESC,id DESC');
+    $q->execute([$s['id'],$pid]);$records=$q->fetchAll();
+    audit_professional_event($pdo,(int)$s['id'],'ficha_paciente_consultada','pacientes',(string)$pid,['consultas'=>count($appointments),'pagamentos'=>count($payments),'comunicacoes'=>count($communications),'registos'=>count($records)]);
+    json_response(['success'=>true,'patient'=>$patient,'appointments'=>$appointments,'payments'=>$payments,'communications'=>$communications,'records'=>$records]);
+}
+function professional_patient_events(PDO $pdo): never {
+    $s=require_professional();$pid=(int)($_GET['patient_id']??0);if(!$pid)json_response(['success'=>false,'message'=>'Paciente não informado.'],422);
+    assert_prof_patient($pdo,(int)$s['id'],$pid);
+    $q=$pdo->prepare('SELECT id,tipo,titulo,conteudo,canal,estado,versao,data_evento AS dataEvento,criado_em AS criadoEm FROM ficha_paciente_eventos WHERE profissional_id=? AND paciente_id=? ORDER BY data_evento DESC,id DESC LIMIT 200');
+    $q->execute([$s['id'],$pid]);$events=$q->fetchAll();
+    audit_professional_event($pdo,(int)$s['id'],'eventos_ficha_paciente_consultados','ficha_paciente_eventos',(string)$pid,['quantidade'=>count($events)]);
+    json_response(['success'=>true,'events'=>$events]);
+}
+function professional_add_patient_event(PDO $pdo,array $data): never {
+    $s=require_professional();$pid=(int)($data['patient_id']??0);$type=trim((string)($data['tipo']??''));
+    if(!$pid)json_response(['success'=>false,'message'=>'Paciente não informado.'],422);
+    assert_prof_patient($pdo,(int)$s['id'],$pid);
+    if(!in_array($type,['nota_administrativa','consentimento','comunicacao'],true))json_response(['success'=>false,'message'=>'Tipo de registo inválido.'],422);
+    $title=trim((string)($data['titulo']??''));$content=trim((string)($data['conteudo']??''));$channel=trim((string)($data['canal']??''));$status=trim((string)($data['estado']??''));$version=trim((string)($data['versao']??''));
+    if($title===''||strlen($title)>160||strlen($content)>10000)json_response(['success'=>false,'message'=>'Preencha um título válido; o texto pode ter até 10.000 caracteres.'],422);
+    if($type==='nota_administrativa'){$channel='';$status='registada';$version='';if($content==='')json_response(['success'=>false,'message'=>'Escreva a observação administrativa.'],422);}
+    if($type==='comunicacao'){if(!in_array($channel,['telefone','email','whatsapp','presencial','outro'],true)||$content==='')json_response(['success'=>false,'message'=>'Selecione o canal e descreva o contacto.'],422);$status='registada';$version='';}
+    if($type==='consentimento'){if(!in_array($status,['aceito','revogado'],true)||$version==='')json_response(['success'=>false,'message'=>'Indique a versão do termo e o estado registado.'],422);$channel='';}
+    $q=$pdo->prepare('INSERT INTO ficha_paciente_eventos (profissional_id,paciente_id,tipo,titulo,conteudo,canal,estado,versao,data_evento,criado_por) VALUES (?,?,?,?,?,?,?,?,NOW(),?)');
+    $q->execute([$s['id'],$pid,$type,$title,$content?:null,$channel?:null,$status?:null,$version?:null,$s['id']]);$id=(int)$pdo->lastInsertId();
+    audit_professional_event($pdo,(int)$s['id'],'evento_ficha_paciente_criado','ficha_paciente_eventos',(string)$id,['patient_id'=>$pid,'tipo'=>$type,'estado'=>$status]);
+    json_response(['success'=>true,'event_id'=>$id,'message'=>'Registo guardado.']);
+}
+function patient_storage_config(): array {
+    $base=rtrim(trim((string)(getenv('SUPABASE_URL')?:'')),'/');$key=trim((string)(getenv('SUPABASE_SERVICE_ROLE_KEY')?:''));$bucket=trim((string)(getenv('SUPABASE_PATIENT_DOCS_BUCKET')?:'patient-documents'));
+    if($base===''||$key===''||!preg_match('#^https://#i',$base))return [];
+    return ['base'=>$base,'key'=>$key,'bucket'=>$bucket];
+}
+function patient_storage_request(string $method,string $objectKey,?string $mime=null,?string $body=null): array {
+    $config=patient_storage_config();if(!$config)return ['status'=>0,'body'=>''];
+    $parts=explode('/',$objectKey);$encoded=implode('/',array_map('rawurlencode',$parts));
+    $url=$config['base'].'/storage/v1/object/'.rawurlencode($config['bucket']).'/'.$encoded;
+    $headers='apikey: '.$config['key']."\r\nAuthorization: Bearer ".$config['key']."\r\n";
+    if($mime!==null)$headers.='Content-Type: '.$mime."\r\n";
+    $context=stream_context_create(['http'=>['method'=>$method,'header'=>$headers,'content'=>$body??'','timeout'=>15,'ignore_errors'=>true,'follow_location'=>0,'protocol_version'=>1.1],'ssl'=>['verify_peer'=>true,'verify_peer_name'=>true]]);
+    $response=@file_get_contents($url,false,$context);$status=0;
+    foreach(($http_response_header??[]) as $header){if(preg_match('/^HTTP\/\S+\s+(\d{3})/i',$header,$m))$status=(int)$m[1];}
+    return ['status'=>$status,'body'=>$response===false?'':$response];
+}
+function professional_patient_documents(PDO $pdo): never {
+    $s=require_professional();$pid=(int)($_GET['patient_id']??0);if(!$pid)json_response(['success'=>false,'message'=>'Paciente não informado.'],422);
+    assert_prof_patient($pdo,(int)$s['id'],$pid);
+    $q=$pdo->prepare('SELECT id,nome_original AS nome,categoria,mime_type AS mimeType,tamanho_bytes AS tamanhoBytes,criado_em AS criadoEm FROM ficha_paciente_documentos WHERE profissional_id=? AND paciente_id=? AND eliminado_em IS NULL ORDER BY criado_em DESC,id DESC LIMIT 100');
+    $q->execute([$s['id'],$pid]);$documents=$q->fetchAll();
+    audit_professional_event($pdo,(int)$s['id'],'documentos_ficha_paciente_consultados','ficha_paciente_documentos',(string)$pid,['quantidade'=>count($documents)]);
+    json_response(['success'=>true,'documents'=>$documents]);
+}
+function professional_patient_upload_document(PDO $pdo): never {
+    $s=require_professional();$pid=(int)($_POST['patient_id']??0);if(!$pid)json_response(['success'=>false,'message'=>'Paciente não informado.'],422);
+    assert_prof_patient($pdo,(int)$s['id'],$pid);
+    if(!patient_storage_config())json_response(['success'=>false,'message'=>'O armazenamento privado de documentos ainda não está configurado. Nenhum ficheiro foi enviado.'],503);
+    $file=$_FILES['documento']??null;if(!is_array($file)||($file['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_OK||!is_uploaded_file((string)($file['tmp_name']??'')))json_response(['success'=>false,'message'=>'Selecione um documento válido.'],422);
+    $size=(int)($file['size']??0);if($size<1||$size>3*1024*1024)json_response(['success'=>false,'message'=>'O ficheiro deve ter até 3 MB.'],422);
+    $bytes=file_get_contents((string)$file['tmp_name']);if(!is_string($bytes)||strlen($bytes)!==$size)json_response(['success'=>false,'message'=>'Não foi possível ler o documento enviado.'],422);
+    $mime=(new finfo(FILEINFO_MIME_TYPE))->buffer($bytes);$signatures=['application/pdf'=>str_starts_with($bytes,'%PDF-'),'image/png'=>str_starts_with($bytes,"\x89PNG\r\n\x1a\n"),'image/jpeg'=>str_starts_with($bytes,"\xFF\xD8\xFF")];
+    if(!isset($signatures[$mime])||!$signatures[$mime])json_response(['success'=>false,'message'=>'Formato não permitido. Use PDF, PNG ou JPEG válido.'],422);
+    $category=trim((string)($_POST['categoria']??'outro'));if(!in_array($category,['documento','exame','consentimento','outro'],true))json_response(['success'=>false,'message'=>'Categoria de documento inválida.'],422);
+    $rawName=basename(str_replace('\\','/',(string)($file['name']??'documento')));$name=trim(preg_replace('/[\x00-\x1F\x7F]/u','',$rawName)??'documento');$name=substr($name,0,180)?:'documento';
+    $objectKey=(int)$s['id'].'/'.$pid.'/'.bin2hex(random_bytes(16));$upload=patient_storage_request('POST',$objectKey,$mime,$bytes);
+    if(!in_array($upload['status'],[200,201],true))json_response(['success'=>false,'message'=>'Não foi possível guardar o ficheiro no armazenamento privado.'],502);
+    try{$q=$pdo->prepare('INSERT INTO ficha_paciente_documentos (profissional_id,paciente_id,chave_objeto,nome_original,categoria,mime_type,tamanho_bytes,sha256,criado_por) VALUES (?,?,?,?,?,?,?,?,?)');$q->execute([$s['id'],$pid,$objectKey,$name,$category,$mime,$size,hash('sha256',$bytes),$s['id']]);$id=(int)$pdo->lastInsertId();}
+    catch(Throwable $e){patient_storage_request('DELETE',$objectKey);throw $e;}
+    audit_professional_event($pdo,(int)$s['id'],'documento_paciente_enviado','ficha_paciente_documentos',(string)$id,['patient_id'=>$pid,'mime'=>$mime,'bytes'=>$size]);
+    json_response(['success'=>true,'document_id'=>$id,'message'=>'Documento guardado em armazenamento privado.']);
+}
+function professional_patient_document_download(PDO $pdo): never {
+    $s=require_professional();$id=(int)($_GET['document_id']??0);if(!$id)json_response(['success'=>false,'message'=>'Documento não informado.'],422);
+    $q=$pdo->prepare('SELECT id,profissional_id,paciente_id,chave_objeto,nome_original,mime_type,tamanho_bytes FROM ficha_paciente_documentos WHERE id=? AND profissional_id=? AND eliminado_em IS NULL LIMIT 1');$q->execute([$id,$s['id']]);$doc=$q->fetch();
+    if(!$doc)json_response(['success'=>false,'message'=>'Documento não encontrado.'],404);
+    assert_prof_patient($pdo,(int)$s['id'],(int)$doc['paciente_id']);
+    $download=patient_storage_request('GET',(string)$doc['chave_objeto']);if($download['status']!==200)json_response(['success'=>false,'message'=>'Não foi possível abrir o documento privado.'],502);
+    audit_professional_event($pdo,(int)$s['id'],'documento_paciente_transferido','ficha_paciente_documentos',(string)$id,['patient_id'=>(int)$doc['paciente_id']]);
+    while(ob_get_level()>0)ob_end_clean();
+    $filename=rawurlencode((string)$doc['nome_original']);header('Content-Type: '.(string)$doc['mime_type']);header('Content-Length: '.strlen($download['body']));header('Content-Disposition: attachment; filename="documento"; filename*=UTF-8\'\''.$filename);header('Cache-Control: private, no-store, max-age=0');header('X-Content-Type-Options: nosniff');echo $download['body'];exit;
 }
 function professional_finance(PDO $pdo): never {
     $s=require_professional();

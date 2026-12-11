@@ -458,3 +458,41 @@ function testAgendaVisibleRangeFiltering() {
 }
 
 testAgendaVisibleRangeFiltering();
+
+
+function testPatientManagementFeature() {
+  assert.match(html, /id="profPatientSearch"/, 'A área de pacientes deve disponibilizar pesquisa dedicada.');
+  assert.match(js, /Dados pessoais e contactos[\s\S]*Documentos e anexos[\s\S]*Observações administrativas/,
+    'A ficha deve expor as secções pedidas pelo utilizador.');
+  assert.match(js, /Consultas futuras[\s\S]*Histórico de consultas[\s\S]*Histórico de pagamentos[\s\S]*Termos de consentimento[\s\S]*Registo de comunicações/,
+    'As secções pedidas devem estar disponíveis em separadores identificáveis.');
+  assert.match(js, /function normalizarTextoPesquisaPaciente\(value\)/);
+  assert.match(js, /function filtrarPacientesProfissional\(\)/);
+  assert.match(js, /professional_patient_history/);
+  assert.match(js, /professional_patient_events/);
+  assert.match(js, /professional_patient_documents/);
+  assert.match(js, /envio\/entrega não confirmado/,
+    'O histórico não pode declarar que uma mensagem WhatsApp foi entregue ao registar apenas a abertura do link.');
+  assert.match(apiSource, /assert_prof_patient\(\$pdo,\(int\)\$s\['id'\],\$pid\)/,
+    'Leituras da ficha devem verificar o vínculo paciente-profissional.');
+  assert.match(apiSource, /f\.profissional_id=\? AND f\.paciente_id=\?/,
+    'Pagamentos devem ser sempre limitados ao profissional e paciente.');
+  assert.match(apiSource, /patient_storage_request\('GET'/,
+    'O download deve passar pelo servidor e armazenamento privado, não por URL pública.');
+  assert.match(apiSource, /patientWriteActions = \['professional_add_patient_event', 'professional_patient_upload_document'\]/,
+    'Escritas novas da ficha devem exigir CSRF além da sessão profissional.');
+  assert.match(apiSource, /file_size.*3 MB|até 3 MB/);
+  const start = js.indexOf('function normalizarTextoPesquisaPaciente(');
+  const end = js.indexOf('\nfunction filtrarPacientesProfissional', start);
+  const context = {};
+  vm.runInNewContext(js.slice(start, end), context);
+  assert.equal(context.normalizarTextoPesquisaPaciente('  João ÁLVARES  '), 'joao alvares');
+  const migration = fs.readFileSync('migrations/20261211_ficha_pacientes.sql', 'utf8');
+  assert.match(migration, /public = false/,
+    'O bucket de documentos deve ser privado.');
+  assert.match(migration, /ENABLE ROW LEVEL SECURITY/,
+    'Tabelas novas devem ter RLS habilitado e nenhuma política pública.');
+  console.log('Ficha de pacientes: pesquisa, secções, isolamento e anexos privados: OK');
+}
+
+testPatientManagementFeature();
