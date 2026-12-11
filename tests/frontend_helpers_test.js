@@ -353,3 +353,108 @@ runAsyncTests().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
+
+function testSmartProfessionalAgenda() {
+  const start = js.indexOf("let agendaVista='mes';");
+  const end = js.indexOf('\nasync function confirmarSolicitacaoClinica', start);
+  assert(start >= 0 && end > start, 'Os helpers da agenda profissional devem permanecer agrupados e disponíveis para testes sem browser.');
+  const agendaSource = js.slice(start, end);
+  const helperStart = agendaSource.indexOf('function dataAgendaISO(');
+  const helperEnd = agendaSource.indexOf('\nfunction definirVistaAgenda', helperStart);
+  const activeStart = agendaSource.indexOf('function agendaAtivo(');
+  const activeEnd = agendaSource.indexOf('\nfunction editarTipoAgenda', activeStart);
+  const context = {};
+  vm.runInNewContext(agendaSource.slice(helperStart, helperEnd) + '\n' + agendaSource.slice(activeStart, activeEnd), context);
+  assert.equal(context.dataAgendaISO(new Date(2026, 0, 9)), '2026-01-09');
+  assert.equal(context.indiceDiaAgenda('2026-12-07'), 0, 'Segunda-feira deve corresponder ao índice 0 usado pela API.');
+  assert.equal(context.indiceDiaAgenda('2026-12-13'), 6, 'Domingo deve corresponder ao índice 6 usado pela API.');
+  for (const value of [true, 1, '1', 't', 'true']) assert.equal(context.agendaAtivo(value), true);
+  for (const value of [false, 0, '0', 'false', null]) assert.equal(context.agendaAtivo(value), false);
+  for (const view of ['dia', 'semana', 'mes']) assert.match(html, new RegExp(`definirVistaAgenda\\('${view}'\\)`));
+  assert.match(agendaSource, /professional_agenda_types/);
+  assert.match(agendaSource, /professional_save_agenda_type/);
+  assert.match(agendaSource, /professional_agenda_blocks/);
+  assert.match(agendaSource, /professional_save_agenda_block/);
+  assert.match(agendaSource, /professional_delete_agenda_block/);
+  assert.match(agendaSource, /professional_waitlist_offers/);
+  assert.match(agendaSource, /public_waitlist_offer/);
+  assert.match(agendaSource, /soltarConsultaAgenda/);
+  assert.match(agendaSource, /abrirReagendamentoAcessivel/);
+  assert.match(agendaSource, /professional_update_appointment/);
+  assert.match(js, /tipo_atendimento_id/);
+  assert.match(js, /recorrencia_frequencia/);
+  assert.match(html, /data-agenda-view="dia"[\s\S]*data-agenda-view="semana"[\s\S]*data-agenda-view="mes"/);
+  assert.match(html, /id="publicWaitlistOfferSection"/);
+  assert.match(html, /id="profAgendaRecurring"/);
+  assert.doesNotMatch(html, /<option value="mensal">/, 'A interface não deve oferecer recorrência mensal enquanto o esquema só suporta diária/semanal.');
+  assert.match(agendaSource, /professional_waitlist_offer_link/);
+  assert.match(js, /function criarLinkPartilhaOferta\(/);
+  const promotionStart = apiSource.indexOf('function promote_professional_waitlist(');
+  const promotionEnd = apiSource.indexOf('function professional_waitlist(', promotionStart);
+  assert(promotionStart >= 0 && promotionEnd > promotionStart, 'A promoção automática deve ter uma rotina identificável para teste.');
+  const promotionSource = apiSource.slice(promotionStart, promotionEnd);
+  assert.match(promotionSource, /INSERT INTO ofertas_vaga_profissionais/);
+  assert.doesNotMatch(promotionSource, /INSERT INTO consultas_profissionais/, 'Cancelamento deve criar oferta e aguardar o aceite, sem agendar diretamente.');
+  assert.match(apiSource, /hash\('sha256', \$token\)/, 'O token bruto da oferta não deve ser persistido.');
+  assert.match(js, /24h e 2h: agendamento pendente, não entregue/);
+  console.log('Agenda profissional: vistas, disponibilidade, ações acessíveis e ofertas públicas: OK');
+}
+
+testSmartProfessionalAgenda();
+
+function testPublicClinicAppointmentTypesAndWaitlist() {
+  assert.match(apiSource, /tipos_atendimento_profissionais WHERE profissional_id=\? AND ativo=1 ORDER BY nome/,
+    'A resposta pública da clínica deve disponibilizar tipos ativos de atendimento.');
+  assert.match(apiSource, /INSERT INTO consultas_profissionais \(id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em,tipo_atendimento_id,manage_token_hash\)/,
+    'A marcação pública deve persistir o tipo de atendimento selecionado.');
+  assert.match(apiSource, /INSERT IGNORE INTO lista_espera_profissionais \(paciente_id,profissional_id,data_consulta,tipo_atendimento_id\)/,
+    'A lista de espera deve reter o tipo solicitado.');
+  assert.match(apiSource, /Se surgir uma vaga compatível, a clínica poderá oferecê-la para aceite/,
+    'A mensagem da lista de espera não deve prometer agendamento automático.');
+  assert.match(apiSource, /professional_slots\(\$pdo,\(int\)\$a\['profissional_id'\],\$date,\(string\)\$a\['id'\],\(int\)\$a\['duracao_minutos'\]\)/,
+    'O reagendamento pelo paciente deve verificar a disponibilidade na duração originalmente marcada.');
+  assert.match(apiSource, /professional_slots\(\$pdo,\(int\)\$s\['id'\],\$date,\$id,\$duration\)/,
+    'O reagendamento pelo profissional deve preservar a duração original.');
+  assert.match(apiSource, /c\.duracao_minutos AS duracaoMinutos,c\.tipo_atendimento_id AS tipoAtendimentoId,c\.serie_id AS serieId,c\.numero_serie AS numeroSerie/,
+    'A agenda profissional deve receber duração, tipo e metadados de recorrência.');
+  assert.match(html, /id="publicPatientType"/);
+  assert.match(html, /id="publicWaitlistButton"/);
+  assert.match(js, /tipo_atendimento_id:Number\(\$\('publicPatientType'\)\?\.value\)\|\|null/,
+    'O formulário público envia o tipo tanto para marcação como para espera.');
+  assert.match(js, /if\(waitButton\)waitButton\.classList\.toggle\('hidden',slots\.length>0\)/,
+    'O acesso à lista de espera aparece quando não há slots livres para a data/tipo.');
+  const offerBranch = js.indexOf('const waitlistOfferToken = urlParams.get("oferta_vaga")');
+  const loginBranch = js.indexOf('} else if (databaseReady && portal === "clinica") {', offerBranch);
+  assert(offerBranch >= 0 && loginBranch > offerBranch, 'O link de oferta deve abrir antes do fluxo de login profissional.');
+  assert.match(js, /duracao_minutos:window\.publicClinicAppointmentDuration\|\|''/,
+    'O carregamento de slots para remarcação deve usar a duração original.');
+  console.log('Clínica pública: tipo, duração, lista de espera e links de oferta: OK');
+}
+
+testPublicClinicAppointmentTypesAndWaitlist();
+
+function testAgendaVisibleRangeFiltering() {
+  const start = js.indexOf("let agendaVista='mes';");
+  const end = js.indexOf('\nasync function confirmarSolicitacaoClinica', start);
+  assert(start >= 0 && end > start, 'Os helpers do intervalo visível da agenda devem estar agrupados.');
+  const agendaCode = js.slice(start, end);
+  assert.match(agendaCode, /function filtrarConsultasVistaAgenda\(list\)/,
+    'A lista deve filtrar pelo intervalo que o calendário apresenta.');
+  assert.match(agendaCode, /function definirVistaAgenda\(view\)[\s\S]*renderCalendarioProfissional\(window\.professionalAppointments\|\|\[\]\);renderAppointmentsProfissional\(window\.professionalAppointments\|\|\[\]\);/,
+    'Mudar a vista deve actualizar o calendário e a lista de consultas.');
+  const context = {};
+  vm.runInNewContext(`${agendaCode}\nlet agendaMesAtual=new Date(2026,11,9);let agendaDiaAtual=null;agendaVista='semana';globalThis.weekRows=filtrarConsultasVistaAgenda([{data:'2026-12-07'},{data:'2026-12-14'},{data:'2026-12-15'}]);agendaDiaAtual='2026-12-14';globalThis.weekWithSelectedDay=filtrarConsultasVistaAgenda([{data:'2026-12-07'},{data:'2026-12-14'},{data:'2026-12-15'}]);agendaVista='mes';globalThis.monthRows=filtrarConsultasVistaAgenda([{data:'2026-12-07'},{data:'2026-12-14'},{data:'2026-12-15'}]);globalThis.monthWithSelectedDay=filtrarConsultasVistaAgenda([{data:'2026-12-07'},{data:'2026-12-14'},{data:'2026-12-15'}]);agendaVista='dia';globalThis.dayRows=filtrarConsultasVistaAgenda([{data:'2026-12-14'},{data:'2026-12-15'}]);`, context);
+  assert.deepEqual(Array.from(context.weekRows, row => row.data), ['2026-12-07'],
+    'A vista semanal não deve listar consultas de semanas seguintes.');
+  assert.deepEqual(Array.from(context.monthRows, row => row.data), ['2026-12-07','2026-12-14','2026-12-15'],
+    'A vista mensal deve incluir apenas consultas do mês apresentado.');
+  assert.deepEqual(Array.from(context.weekWithSelectedDay, row => row.data), ['2026-12-07'],
+    'A vista semanal deve usar o intervalo visível mesmo com um dia previamente selecionado.');
+  assert.deepEqual(Array.from(context.monthWithSelectedDay, row => row.data), ['2026-12-07','2026-12-14','2026-12-15'],
+    'A vista mensal deve usar o mês visível mesmo com um dia previamente selecionado.');
+  assert.deepEqual(Array.from(context.dayRows, row => row.data), ['2026-12-14'],
+    'A data selecionada deve restringir a lista ao respetivo dia.');
+  console.log('Filtro das consultas pelo intervalo diário, semanal e mensal: OK');
+}
+
+testAgendaVisibleRangeFiltering();

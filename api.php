@@ -15,7 +15,7 @@ try {
     validate_professional_session($pdo);
     if ($isProfessionalAction) refresh_professional_session_cookie();
     // As ações da clínica usam autenticação profissional; UBS e demais POSTs mantêm CSRF.
-    $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && !str_starts_with((string)$action, 'professional_');
+    $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && $action !== 'public_waitlist_offer' && !str_starts_with((string)$action, 'professional_');
     if ($requiresCsrf) require_csrf();
     switch ($action) {
         case 'csrf_token': json_response(['success'=>true,'csrf_token'=>$_SESSION['_csrf_token'] ?? rotate_csrf_token()]); break;
@@ -53,6 +53,14 @@ try {
         case 'professional_relationships': professional_relationships($pdo); break;
         case 'professional_log_relationship': professional_log_relationship($pdo, body_json()); break;
         case 'professional_create_appointment': professional_create_appointment($pdo, body_json()); break;
+        case 'professional_agenda_types': professional_agenda_types($pdo); break;
+        case 'professional_save_agenda_type': professional_save_agenda_type($pdo, body_json()); break;
+        case 'professional_agenda_blocks': professional_agenda_blocks($pdo); break;
+        case 'professional_save_agenda_block': professional_save_agenda_block($pdo, body_json()); break;
+        case 'professional_delete_agenda_block': professional_delete_agenda_block($pdo, body_json()); break;
+        case 'professional_waitlist_offers': professional_waitlist_offers($pdo); break;
+        case 'professional_waitlist_offer_link': professional_waitlist_offer_link($pdo, body_json()); break;
+        case 'public_waitlist_offer': public_waitlist_offer($pdo, body_json()); break;
         case 'professional_appointments': professional_appointments($pdo); break;
         case 'professional_waitlist': professional_waitlist($pdo); break;
         case 'professional_cancel_waitlist': professional_cancel_waitlist($pdo, body_json()); break;
@@ -410,6 +418,7 @@ function public_clinic(PDO $pdo,string $slug): never {
     if($slug==='')json_response(['success'=>false,'message'=>'Clínica não informada.'],422);
     $q=$pdo->prepare("SELECT id,nome,slug,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,limite_diario AS limiteDiario,apresentacao,logo_arquivo AS logoArquivo,horario_funcionamento AS horarioFuncionamento,mensagem_pos_venda AS mensagemPosVenda,aviso_publico AS avisoPublico,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria,confirmacao_automatica AS confirmacaoAutomatica,cancelamento_ate_horas AS cancelamentoAteHoras,remarcacao_ate_horas AS remarcacaoAteHoras FROM profissionais WHERE slug=? AND status='ativo'");
     $q->execute([$slug]);$p=$q->fetch();if(!$p)json_response(['success'=>false,'message'=>'Clínica não encontrada.'],404);
+    $types=$pdo->prepare('SELECT id,nome,duracao_minutos AS duracaoMinutos FROM tipos_atendimento_profissionais WHERE profissional_id=? AND ativo=1 ORDER BY nome');$types->execute([$p['id']]);$p['tiposAtendimento']=$types->fetchAll();
     json_response(['success'=>true,'clinic'=>$p]);
 }
 
@@ -419,14 +428,16 @@ function public_clinic_book(PDO $pdo,array $data): never {
     $slug=required_string($data,'slug'); $nome=required_string($data,'nome');
     $cpf=normalize_cpf($data['cpf']??''); $email=strtolower(trim((string)($data['email']??'')));
     $telefone=required_string($data,'telefone'); $date=required_string($data,'data_consulta');
-    $time=trim((string)($data['horario']??''));
+    $time=trim((string)($data['horario']??''));$typeId=(int)($data['tipo_atendimento_id']??0);
     if(!valid_cpf($cpf)||!filter_var($email,FILTER_VALIDATE_EMAIL)||!valid_date($date)||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$time)) json_response(['success'=>false,'message'=>'Informe CPF, e-mail, data e horário válidos.'],422);
     if(strlen($nome)<3||strlen($nome)>150||strlen($telefone)>30) json_response(['success'=>false,'message'=>'Confira o nome e o celular informados.'],422);
     $pdo->beginTransaction();
     try {
         $q=$pdo->prepare("SELECT id,nome,valor_consulta,limite_diario,confirmacao_automatica,cancelamento_ate_horas,remarcacao_ate_horas FROM profissionais WHERE slug=? AND status='ativo' FOR UPDATE");
         $q->execute([$slug]); $pro=$q->fetch(); if(!$pro){$pdo->rollBack();json_response(['success'=>false,'message'=>'Clínica não encontrada.'],404);}
-        $slots=professional_slots($pdo,(int)$pro['id'],$date);
+        $activeTypes=$pdo->prepare('SELECT COUNT(*) FROM tipos_atendimento_profissionais WHERE profissional_id=? AND ativo=1');$activeTypes->execute([$pro['id']]);if((int)$activeTypes->fetchColumn()>0&&!$typeId){$pdo->rollBack();json_response(['success'=>false,'message'=>'Selecione o tipo de atendimento.'],422);}
+        $duration=null;if($typeId){$typeQuery=$pdo->prepare('SELECT duracao_minutos FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=? AND ativo=1');$typeQuery->execute([$typeId,$pro['id']]);$duration=$typeQuery->fetchColumn();if(!$duration){$pdo->rollBack();json_response(['success'=>false,'message'=>'Tipo de atendimento inválido.'],422);}}
+        $slots=professional_slots($pdo,(int)$pro['id'],$date,null,$duration?(int)$duration:null);
         $slot=null; foreach($slots as $candidate){if($candidate['horario']===$time){$slot=$candidate;break;}}
         if(!$slot){$pdo->rollBack();json_response(['success'=>false,'message'=>'Esse horário acabou de ficar indisponível. Escolha outro horário livre.','code'=>'SLOT_UNAVAILABLE'],409);}
         $q=$pdo->prepare('SELECT p.id,p.sus FROM pacientes p INNER JOIN profissional_pacientes pp ON pp.paciente_id=p.id AND pp.profissional_id=? WHERE p.cpf=? ORDER BY p.id DESC LIMIT 1');
@@ -444,8 +455,8 @@ function public_clinic_book(PDO $pdo,array $data): never {
         $q=$pdo->prepare('INSERT IGNORE INTO profissional_pacientes (profissional_id,paciente_id,consentimento_em) VALUES (?,?,NOW())');$q->execute([$pro['id'],$patientId]);
         $status=database_bool($pro['confirmacao_automatica']??false)?'confirmada':'solicitada';
         $manageToken=bin2hex(random_bytes(32)); $id='PUB'.date('YmdHis').bin2hex(random_bytes(3));
-        $q=$pdo->prepare('INSERT INTO consultas_profissionais (id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em,manage_token_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-        $q->execute([$id,$pro['id'],$patientId,$date,$time,(int)$slot['duracao'],trim((string)($data['assunto']??''))?:null,$pro['valor_consulta'],$status,$status==='confirmada'?date('Y-m-d H:i:s'):null,hash('sha256',$manageToken)]);
+        $q=$pdo->prepare('INSERT INTO consultas_profissionais (id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em,tipo_atendimento_id,manage_token_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+        $q->execute([$id,$pro['id'],$patientId,$date,$time,(int)$slot['duracao'],trim((string)($data['assunto']??''))?:null,$pro['valor_consulta'],$status,$status==='confirmada'?date('Y-m-d H:i:s'):null,$typeId?:null,hash('sha256',$manageToken)]);
         $pdo->commit();
         $emailSent=false;try { $manageUrl=app_public_url().'?clinica='.rawurlencode($slug).'&gerenciar='.rawurlencode($manageToken);send_appointment_email($email,$nome,$pro['nome'],$date,$time,$status,$id,$manageUrl);$emailSent=true; } catch(Throwable $mailError) { error_log('Falha ao enviar confirmação da consulta '.$id.': '.$mailError->getMessage()); }
         try { criar_notificacoes_profissionais($pdo,(int)$pro['id'],$patientId,$id,$date,$time,$nome,$pro['nome']); } catch(Throwable $notificationError) { error_log('Falha ao criar notificacoes da consulta '.$id.': '.$notificationError->getMessage()); }
@@ -458,17 +469,19 @@ function public_clinic_book(PDO $pdo,array $data): never {
     }
 }
 function public_clinic_join_waitlist(PDO $pdo,array $data): never {
-    $slug=required_string($data,'slug'); $nome=required_string($data,'nome'); $cpf=normalize_cpf($data['cpf']??''); $email=trim((string)($data['email']??'')); $telefone=required_string($data,'telefone'); $date=required_string($data,'data_consulta');
+    $slug=required_string($data,'slug'); $nome=required_string($data,'nome'); $cpf=normalize_cpf($data['cpf']??''); $email=trim((string)($data['email']??'')); $telefone=required_string($data,'telefone'); $date=required_string($data,'data_consulta'); $typeId=(int)($data['tipo_atendimento_id']??0);
     if(!valid_cpf($cpf)||!filter_var($email,FILTER_VALIDATE_EMAIL)||!valid_date($date)||$date<date('Y-m-d')) json_response(['success'=>false,'message'=>'Informe seus dados e uma data futura válida.'],422);
     $q=$pdo->prepare("SELECT id,nome,limite_diario,confirmacao_automatica FROM profissionais WHERE slug=? AND status='ativo'"); $q->execute([$slug]); $pro=$q->fetch(); if(!$pro) json_response(['success'=>false,'message'=>'Clínica não encontrada.'],404);
-    if(professional_slots($pdo,(int)$pro['id'],$date)!==[]) json_response(['success'=>false,'message'=>'Já existe uma vaga disponível para esta data. Volte e faça o agendamento normalmente.'],409);
+    $activeTypes=$pdo->prepare('SELECT COUNT(*) FROM tipos_atendimento_profissionais WHERE profissional_id=? AND ativo=1');$activeTypes->execute([$pro['id']]);if((int)$activeTypes->fetchColumn()>0&&!$typeId)json_response(['success'=>false,'message'=>'Selecione o tipo de atendimento.'],422);
+    $duration=null;if($typeId){$typeQuery=$pdo->prepare('SELECT duracao_minutos FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=? AND ativo=1');$typeQuery->execute([$typeId,$pro['id']]);$duration=$typeQuery->fetchColumn();if(!$duration)json_response(['success'=>false,'message'=>'Tipo de atendimento inválido.'],422);}
+    if(professional_slots($pdo,(int)$pro['id'],$date,null,$duration?(int)$duration:null)!==[]) json_response(['success'=>false,'message'=>'Já existe uma vaga disponível para este tipo e data. Volte e faça o agendamento normalmente.'],409);
     $q=$pdo->prepare('SELECT p.id,p.sus FROM pacientes p INNER JOIN profissional_pacientes pp ON pp.paciente_id=p.id AND pp.profissional_id=? WHERE p.cpf=? LIMIT 1'); $q->execute([$pro['id'],$cpf]); $pat=$q->fetch();
     if(!$pat){ enforce_professional_patient_limit($pdo,(int)$pro['id']); $synthetic='CLI-'.$pro['id'].'-'.bin2hex(random_bytes(8)); $q=$pdo->prepare('INSERT INTO pacientes (nome,telefone,email,cpf,sus,ubs_id) VALUES (?,?,?,?,?,NULL)'); $q->execute([$nome,$telefone,$email,$cpf,$synthetic]); $patientId=(int)$pdo->lastInsertId(); }
     else { $patientId=(int)$pat['id']; enforce_professional_patient_limit($pdo,(int)$pro['id'],$patientId); $q=$pdo->prepare('UPDATE pacientes SET nome=?,telefone=?,email=? WHERE id=?'); $q->execute([$nome,$telefone,$email,$patientId]); }
     $q=$pdo->prepare('INSERT IGNORE INTO profissional_pacientes (profissional_id,paciente_id,consentimento_em) VALUES (?,?,NOW())'); $q->execute([$pro['id'],$patientId]);
-    $q=$pdo->prepare('INSERT IGNORE INTO lista_espera_profissionais (paciente_id,profissional_id,data_consulta) VALUES (?,?,?)'); $q->execute([$patientId,$pro['id'],$date]);
+    $q=$pdo->prepare('INSERT IGNORE INTO lista_espera_profissionais (paciente_id,profissional_id,data_consulta,tipo_atendimento_id) VALUES (?,?,?,?)'); $q->execute([$patientId,$pro['id'],$date,$typeId?:null]);
     if($q->rowCount()===0) json_response(['success'=>true,'message'=>'Você já está na lista de espera desta data.']);
-    json_response(['success'=>true,'message'=>database_bool($pro['confirmacao_automatica']??false)?'Você entrou na lista de espera. Se houver cancelamento, a vaga será agendada automaticamente e você receberá um aviso.':'Você entrou na lista de espera. Se houver cancelamento, a clínica receberá sua solicitação para confirmar a vaga.','patient_sus'=>null]);
+    json_response(['success'=>true,'message'=>'Você entrou na lista de espera. Se surgir uma vaga compatível, a clínica poderá oferecê-la para aceite. WhatsApp não está integrado; nenhuma mensagem foi enviada por esse canal.','patient_sus'=>null]);
 }
 
 function professional_login(PDO $pdo, array $data): never {
@@ -618,17 +631,18 @@ function professional_log_relationship(PDO $pdo,array $data): never {
 function professional_create_appointment(PDO $pdo,array $data): never {
     $s=require_professional();$patient=(int)($data['patient_id']??0);$date=required_string($data,'data_consulta');$time=trim((string)($data['horario']??''));
     if(!valid_date($date)||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$time))json_response(['success'=>false,'message'=>'Data ou horário inválido.'],422);
-    assert_prof_patient($pdo,$s['id'],$patient);$pdo->beginTransaction();
+    assert_prof_patient($pdo,$s['id'],$patient);$typeId=(int)($data['tipo_atendimento_id']??0);$freq=(string)($data['recorrencia_frequencia']??'');$interval=(int)($data['recorrencia_intervalo']??1);$count=(int)($data['recorrencia_count']??1);
+    if($count<1||$count>52||$interval<1||$interval>52||($freq!==''&&!in_array($freq,['diaria','semanal'],true))||($count>1&&$freq===''))json_response(['success'=>false,'message'=>'Parâmetros de recorrência inválidos.'],422);
+    $type=null;if($typeId){$q=$pdo->prepare('SELECT id,duracao_minutos FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=? AND ativo=1');$q->execute([$typeId,$s['id']]);$type=$q->fetch();if(!$type)json_response(['success'=>false,'message'=>'Tipo de atendimento inválido.'],422);}
+    $duration=$type?(int)$type['duracao_minutos']:0;$dates=[];$base=new DateTimeImmutable($date);for($i=0;$i<$count;$i++)$dates[]=$base->modify('+'.($i*$interval).($freq==='diaria'?' days':' weeks'))->format('Y-m-d');
+    $seriesId=$count>1?'SER'.bin2hex(random_bytes(12)):null;$pdo->beginTransaction();
     try {
         $lock=$pdo->prepare('SELECT id FROM profissionais WHERE id=? FOR UPDATE');$lock->execute([$s['id']]);
-        $slots=professional_slots($pdo,(int)$s['id'],$date);$slot=null;foreach($slots as $candidate){if($candidate['horario']===$time){$slot=$candidate;break;}}
-        if(!$slot){$pdo->rollBack();json_response(['success'=>false,'message'=>'O horário não está disponível na agenda configurada.'],409);}
-        $id='P'.date('YmdHis').bin2hex(random_bytes(3));
-        $q=$pdo->prepare("INSERT INTO consultas_profissionais (id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em) VALUES (?,?,?,?,?,?,?,?,'confirmada',NOW())");
-        $q->execute([$id,$s['id'],$patient,$date,$time,(int)$slot['duracao'],trim((string)($data['assunto']??''))?:null,$data['valor']??null]);$pdo->commit();
-        criar_notificacoes_profissionais($pdo,(int)$s['id'],$patient,$id,$date,$time,'','');
-        audit_professional_event($pdo,(int)$s['id'],'agendamento_criado','consultas_profissionais',$id,['patient_id'=>$patient]);
-        json_response(['success'=>true,'appointment_id'=>$id,'status'=>'confirmada']);
+        if($seriesId){$q=$pdo->prepare('INSERT INTO series_agendamentos_profissionais (id,profissional_id,paciente_id,tipo_atendimento_id,frequencia,intervalo,total_ocorrencias,data_inicio,horario) VALUES (?,?,?,?,?,?,?,?,?)');$q->execute([$seriesId,$s['id'],$patient,$typeId?:null,$freq,$interval,$count,$date,$time]);}
+        $ids=[];$q=$pdo->prepare("INSERT INTO consultas_profissionais (id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em,tipo_atendimento_id,serie_id,numero_serie) VALUES (?,?,?,?,?,?,?,?,'confirmada',NOW(),?,?,?)");
+        foreach($dates as $i=>$day){$slots=professional_slots($pdo,(int)$s['id'],$day,null,$duration?:null);$slot=null;foreach($slots as $candidate)if($candidate['horario']===$time){$slot=$candidate;break;}if(!$slot){$pdo->rollBack();json_response(['success'=>false,'message'=>'A ocorrência '.$day.' '.$time.' conflita com a agenda, bloqueios ou outra consulta.'],409);}$id='P'.date('YmdHis').bin2hex(random_bytes(3));$q->execute([$id,$s['id'],$patient,$day,$time,$duration?: (int)$slot['duracao'],trim((string)($data['assunto']??''))?:null,$data['valor']??null,$typeId?:null,$seriesId,$count>1?$i+1:null]);$ids[]=$id;}
+        $pdo->commit();foreach($ids as $i=>$id)criar_notificacoes_profissionais($pdo,(int)$s['id'],$patient,$id,$dates[$i],$time,'','');audit_professional_event($pdo,(int)$s['id'],'agendamento_criado','consultas_profissionais',$ids[0],['patient_id'=>$patient,'ocorrencias'=>count($ids)]);
+        json_response(['success'=>true,'appointment_id'=>$ids[0],'appointment_ids'=>$ids,'status'=>'confirmada']);
     } catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
 }
 function criar_notificacoes_profissionais(PDO $pdo,int $profissionalId,int $pacienteId,string $consultaId,string $date,string $time,string $nome='',string $clinica=''): void {
@@ -649,30 +663,130 @@ function professional_daily_report(PDO $pdo): never {
     $s=require_professional();$date=trim((string)($_GET['data']??date('Y-m-d')));if(!valid_date($date))json_response(['success'=>false,'message'=>'Data do relatório inválida.'],422);
     $q=$pdo->prepare('SELECT f.id,f.recebido_em AS data,f.valor,f.forma_pagamento AS formaPagamento,f.tipo_cartao AS tipoCartao,f.parcelas,f.consulta_id AS consultaId,p.codigo,p.nome AS paciente FROM pagamentos_pacientes f INNER JOIN pacientes p ON p.id=f.paciente_id WHERE f.profissional_id=? AND DATE(f.recebido_em)=? ORDER BY f.recebido_em');$q->execute([$s['id'],$date]);$rows=$q->fetchAll();$total=array_sum(array_map(fn($r)=>(float)$r['valor'],$rows));$formas=[];foreach($rows as $r){$formas[$r['formaPagamento']]=($formas[$r['formaPagamento']]??0)+(float)$r['valor'];}json_response(['success'=>true,'data'=>$date,'payments'=>$rows,'total'=>$total,'porForma'=>$formas]);
 }
-function professional_appointments(PDO $pdo): never { $s=require_professional();$q=$pdo->prepare('SELECT c.id,c.data_consulta AS data,c.horario,c.assunto,c.valor,c.forma_pagamento AS formaPagamento,c.pagamento_status AS pagamentoStatus,c.pago_em AS pagoEm,c.status,c.cancelamento_motivo AS cancelamentoMotivo,p.id AS patientId,p.nome AS paciente,p.sus,p.telefone,p.email,pr.nome AS clinicaNome,pr.cnpj AS clinicaCnpj,pr.endereco AS clinicaEndereco,pr.telefone AS clinicaTelefone FROM consultas_profissionais c INNER JOIN pacientes p ON p.id=c.paciente_id INNER JOIN profissionais pr ON pr.id=c.profissional_id WHERE c.profissional_id=? ORDER BY c.data_consulta,c.horario');$q->execute([$s['id']]);json_response(['success'=>true,'appointments'=>$q->fetchAll()]);}
-function promote_professional_waitlist(PDO $pdo,int $professionalId,string $date,string $time): ?array {
-    $q=$pdo->prepare('SELECT nome,limite_diario,confirmacao_automatica,slug,valor_consulta FROM profissionais WHERE id=?');$q->execute([$professionalId]);$pro=$q->fetch();if(!$pro)return null;
-    $pdo->beginTransaction();try{
-        $lock=$pdo->prepare('SELECT id FROM profissionais WHERE id=? FOR UPDATE');$lock->execute([$professionalId]);
-        $slots=professional_slots($pdo,$professionalId,$date);$free=null;foreach($slots as $slot){if($slot['horario']===substr($time,0,5)){$free=$slot;break;}}if(!$free){$pdo->rollBack();return null;}
-        $q=$pdo->prepare("SELECT COUNT(*) FROM consultas_profissionais WHERE profissional_id=? AND data_consulta=? AND status NOT IN ('cancelada','faltou')");$q->execute([$professionalId,$date]);$count=(int)$q->fetchColumn();if($count>=max(1,(int)$pro['limite_diario'])){$pdo->rollBack();return null;}
-        $q=$pdo->prepare('SELECT l.id,l.paciente_id,p.nome,p.email FROM lista_espera_profissionais l INNER JOIN pacientes p ON p.id=l.paciente_id WHERE l.profissional_id=? AND l.data_consulta=? AND l.status="pendente" ORDER BY l.id LIMIT 1 FOR UPDATE');$q->execute([$professionalId,$date]);$row=$q->fetch();if(!$row){$pdo->rollBack();return null;}
-        $exists=$pdo->prepare("SELECT id FROM consultas_profissionais WHERE paciente_id=? AND profissional_id=? AND data_consulta=? AND status NOT IN ('cancelada','faltou') LIMIT 1");$exists->execute([$row['paciente_id'],$professionalId,$date]);if($exists->fetch()){ $pdo->prepare('UPDATE lista_espera_profissionais SET status="cancelado" WHERE id=?')->execute([$row['id']]);$pdo->commit();return promote_professional_waitlist($pdo,$professionalId,$date,$time); }
-        $status=database_bool($pro['confirmacao_automatica']??false)?'confirmada':'solicitada';$manageToken=bin2hex(random_bytes(32));$id='PWL'.date('YmdHis').bin2hex(random_bytes(3));$ins=$pdo->prepare("INSERT INTO consultas_profissionais (id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em,manage_token_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)");$ins->execute([$id,$professionalId,$row['paciente_id'],$date,$time,(int)$free['duracao'],'Vaga oferecida pela lista de espera',$pro['valor_consulta'],$status,$status==='confirmada'?date('Y-m-d H:i:s'):null,hash('sha256',$manageToken)]);
-        $pdo->prepare('UPDATE lista_espera_profissionais SET status="agendado",consulta_id=? WHERE id=?')->execute([$id,$row['id']]);
-        $msg="Olá, {$row['nome']}! Uma vaga ficou disponível na {$pro['nome']}. ".($status==='confirmada'?'Sua consulta está confirmada.':'Sua solicitação foi encaminhada para confirmação da clínica.')." Data: ".date('d/m/Y',strtotime($date))." às ".substr($time,0,5).". Protocolo: {$id}.";
-        $pdo->prepare('INSERT IGNORE INTO notificacoes_profissionais (profissional_id,paciente_id,consulta_id,tipo,canal,mensagem,agendada_para,status) VALUES (?,? ,?,"lista_espera_agendada","whatsapp",?,NOW(),"pendente")')->execute([$professionalId,$row['paciente_id'],$id,$msg]);
-        $pdo->commit();if(!empty($row['email'])){try{$url=app_public_url().'?clinica='.rawurlencode($pro['slug']).'&gerenciar='.rawurlencode($manageToken);send_appointment_email($row['email'],$row['nome'],$pro['nome'],$date,substr($time,0,5),$status,$id,$url);}catch(Throwable $mailError){error_log('Falha ao enviar convite da lista de espera '.$id.': '.$mailError->getMessage());}}return ['id'=>$id,'patientId'=>(int)$row['paciente_id'],'nome'=>$row['nome'],'status'=>$status];
-    }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
+function professional_appointments(PDO $pdo): never { $s=require_professional();$q=$pdo->prepare('SELECT c.id,c.data_consulta AS data,c.horario,c.assunto,c.valor,c.duracao_minutos AS duracaoMinutos,c.tipo_atendimento_id AS tipoAtendimentoId,c.serie_id AS serieId,c.numero_serie AS numeroSerie,t.nome AS tipoAtendimento,c.forma_pagamento AS formaPagamento,c.pagamento_status AS pagamentoStatus,c.pago_em AS pagoEm,c.status,c.cancelamento_motivo AS cancelamentoMotivo,p.id AS patientId,p.nome AS paciente,p.sus,p.telefone,p.email,pr.nome AS clinicaNome,pr.cnpj AS clinicaCnpj,pr.endereco AS clinicaEndereco,pr.telefone AS clinicaTelefone FROM consultas_profissionais c INNER JOIN pacientes p ON p.id=c.paciente_id INNER JOIN profissionais pr ON pr.id=c.profissional_id LEFT JOIN tipos_atendimento_profissionais t ON t.id=c.tipo_atendimento_id WHERE c.profissional_id=? ORDER BY c.data_consulta,c.horario');$q->execute([$s['id']]);json_response(['success'=>true,'appointments'=>$q->fetchAll()]);}
+function promote_professional_waitlist(PDO $pdo, int $professionalId, string $date, string $time, ?string $cancelledAppointmentId = null, ?int $durationOverride = null, ?int $typeOverride = null): ?array {
+    $time = substr($time, 0, 5);
+    if (!valid_date($date) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $time)) return null;
+
+    $pdo->beginTransaction();
+    try {
+        $q = $pdo->prepare('SELECT id, nome, valor_consulta, slug FROM profissionais WHERE id=? FOR UPDATE');
+        $q->execute([$professionalId]);
+        $professional = $q->fetch();
+        if (!$professional) { $pdo->rollBack(); return null; }
+
+        $cancelledTypeId = $typeOverride;
+        $cancelledDuration = $durationOverride;
+        if ($cancelledAppointmentId !== null) {
+            $q = $pdo->prepare("SELECT tipo_atendimento_id, duracao_minutos FROM consultas_profissionais WHERE id=? AND profissional_id=? AND status='cancelada'");
+            $q->execute([$cancelledAppointmentId, $professionalId]);
+            $cancelled = $q->fetch();
+            if ($cancelled) {
+                if ($cancelledTypeId === null && !empty($cancelled['tipo_atendimento_id'])) $cancelledTypeId = (int)$cancelled['tipo_atendimento_id'];
+                if ($cancelledDuration === null && !empty($cancelled['duracao_minutos'])) $cancelledDuration = (int)$cancelled['duracao_minutos'];
+            }
+        }
+
+        $q = $pdo->prepare("UPDATE ofertas_vaga_profissionais SET status='expirada', respondida_em=COALESCE(respondida_em,NOW()) WHERE profissional_id=? AND data_consulta=? AND horario=? AND status='pendente' AND expira_em<=NOW()");
+        $q->execute([$professionalId, $date, $time]);
+        $q = $pdo->prepare("SELECT id FROM ofertas_vaga_profissionais WHERE profissional_id=? AND data_consulta=? AND horario=? AND status='pendente' AND expira_em>NOW() LIMIT 1");
+        $q->execute([$professionalId, $date, $time]);
+        if ($q->fetchColumn()) { $pdo->commit(); return null; }
+
+        $q = $pdo->prepare("SELECT l.id,l.paciente_id,l.tipo_atendimento_id,p.nome,p.email
+            FROM lista_espera_profissionais l
+            INNER JOIN pacientes p ON p.id=l.paciente_id
+            WHERE l.profissional_id=? AND l.data_consulta=? AND l.status='pendente'
+              AND NOT EXISTS (
+                SELECT 1 FROM ofertas_vaga_profissionais o
+                WHERE o.lista_espera_id=l.id AND o.data_consulta=? AND o.horario=?
+                  AND o.status IN ('aceite','recusada','expirada','cancelada')
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM consultas_profissionais c
+                WHERE c.paciente_id=l.paciente_id AND c.profissional_id=l.profissional_id
+                  AND c.data_consulta=l.data_consulta AND c.status NOT IN ('cancelada','faltou')
+              )
+            ORDER BY l.id LIMIT 100 FOR UPDATE");
+        $q->execute([$professionalId, $date, $date, $time]);
+        $candidates = $q->fetchAll();
+
+        foreach ($candidates as $candidate) {
+            $waitTypeId = !empty($candidate['tipo_atendimento_id']) ? (int)$candidate['tipo_atendimento_id'] : null;
+            if ($cancelledTypeId !== null && $waitTypeId !== null && $waitTypeId !== $cancelledTypeId) continue;
+            $typeId = $cancelledTypeId ?? $waitTypeId;
+            $duration = $cancelledDuration;
+            if ($typeId !== null && ($cancelledTypeId === null || $duration === null || $duration < 5)) {
+                $t = $pdo->prepare('SELECT duracao_minutos FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=?');
+                $t->execute([$typeId, $professionalId]);
+                $typeDuration = $t->fetchColumn();
+                if (!$typeDuration) continue;
+                $duration = (int)$typeDuration;
+            }
+            $slots = professional_slots($pdo, $professionalId, $date, null, $duration !== null ? (int)$duration : null);
+            $free = null;
+            foreach ($slots as $slot) if ($slot['horario'] === $time) { $free = $slot; break; }
+            if (!$free) continue;
+            $duration = (int)$free['duracao'];
+            $token = bin2hex(random_bytes(32));
+            $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+            $expiresAt = $now->modify('+24 hours');
+            $appointmentAt = new DateTimeImmutable($date . ' ' . $time . ':00', new DateTimeZone('UTC'));
+            if ($appointmentAt < $expiresAt) $expiresAt = $appointmentAt;
+            if ($expiresAt <= $now) continue;
+            $expiryText = $expiresAt->format('Y-m-d H:i:sP');
+            $q = $pdo->prepare('INSERT INTO ofertas_vaga_profissionais (lista_espera_id,profissional_id,paciente_id,consulta_cancelada_id,tipo_atendimento_id,data_consulta,horario,duracao_minutos,token_hash,status,expira_em) VALUES (?,?,?,?,?,?,?,?,?,\'pendente\',?)');
+            $q->execute([$candidate['id'], $professionalId, $candidate['paciente_id'], $cancelledAppointmentId, $typeId, $date, $time, $duration, hash('sha256', $token), $expiryText]);
+            $q = $pdo->prepare('SELECT id FROM ofertas_vaga_profissionais WHERE token_hash=?');
+            $q->execute([hash('sha256', $token)]);
+            $offerId = (int)$q->fetchColumn();
+            $pdo->commit();
+
+            $emailSent = false;
+            if (email_delivery_configured() && !empty($candidate['email']) && filter_var($candidate['email'], FILTER_VALIDATE_EMAIL)) {
+                try {
+                    $url = app_public_url() . '?oferta_vaga=' . rawurlencode($token);
+                    $safeUrl = htmlspecialchars($url, ENT_QUOTES, 'UTF-8');
+                    $safeClinic = htmlspecialchars((string)$professional['nome'], ENT_QUOTES, 'UTF-8');
+                    $when = date('d/m/Y', strtotime($date)) . ' às ' . $time;
+                    $subject = 'Vaga disponível — ' . (string)$professional['nome'];
+                    $html = '<p>Olá,</p><p>Está disponível uma vaga na clínica ' . $safeClinic . ' para ' . htmlspecialchars($when, ENT_QUOTES, 'UTF-8') . '.</p><p><a href="' . $safeUrl . '">Consultar, aceitar ou recusar a oferta</a></p><p>A oferta expira em 24 horas ou à hora da consulta, se anterior.</p>';
+                    $text = 'Está disponível uma vaga na clínica ' . (string)$professional['nome'] . ' para ' . $when . '. Consultar/aceitar/recusar: ' . $url . ' (a oferta expira em 24 horas ou à hora da consulta, se anterior).';
+                    send_email_message((string)$candidate['email'], $subject, $html, $text);
+                    $emailSent = true;
+                } catch (Throwable $mailError) {
+                    error_log('Falha ao enviar oferta da lista de espera ' . $offerId . ': ' . $mailError->getMessage());
+                }
+            }
+            return ['id'=>$offerId, 'patientId'=>(int)$candidate['paciente_id'], 'emailSent'=>$emailSent, 'expiresAt'=>$expiryText];
+        }
+        $pdo->commit();
+        return null;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
 }
 function professional_waitlist(PDO $pdo): never {
     $s=require_professional();$q=$pdo->prepare('SELECT l.id,l.data_consulta AS data,l.criado_em AS criadoEm,p.codigo,p.nome,p.telefone FROM lista_espera_profissionais l INNER JOIN pacientes p ON p.id=l.paciente_id WHERE l.profissional_id=? AND l.status="pendente" ORDER BY l.data_consulta,l.id');$q->execute([$s['id']]);json_response(['success'=>true,'waitlist'=>$q->fetchAll()]);
 }
 function professional_cancel_waitlist(PDO $pdo,array $data): never {
-    $s=require_professional();$id=(int)($data['id']??0);if($id<1)json_response(['success'=>false,'message'=>'Item da lista de espera não informado.'],422);
-    $q=$pdo->prepare("UPDATE lista_espera_profissionais SET status='cancelado' WHERE id=? AND profissional_id=? AND status='pendente'");$q->execute([$id,$s['id']]);
-    if($q->rowCount()===0)json_response(['success'=>false,'message'=>'Este item não está mais pendente ou não pertence à sua clínica.'],409);
-    audit_professional_event($pdo,(int)$s['id'],'lista_espera_cancelada','lista_espera_profissionais',(string)$id);json_response(['success'=>true,'message'=>'Paciente removido da lista de espera.']);
+    $s=require_professional();
+    $id=(int)($data['id']??0);
+    if($id<1)json_response(['success'=>false,'message'=>'Item da lista de espera não informado.'],422);
+    $pdo->beginTransaction();
+    try {
+        $q=$pdo->prepare("UPDATE lista_espera_profissionais SET status='cancelado' WHERE id=? AND profissional_id=? AND status='pendente'");
+        $q->execute([$id,$s['id']]);
+        if($q->rowCount()===0){$pdo->rollBack();json_response(['success'=>false,'message'=>'Este item não está mais pendente ou não pertence à sua clínica.'],409);}
+        $pdo->prepare("UPDATE ofertas_vaga_profissionais SET status='cancelada',respondida_em=NOW() WHERE lista_espera_id=? AND profissional_id=? AND status='pendente'")->execute([$id,$s['id']]);
+        $pdo->commit();
+    } catch(Throwable $e) {
+        if($pdo->inTransaction())$pdo->rollBack();
+        throw $e;
+    }
+    audit_professional_event($pdo,(int)$s['id'],'lista_espera_cancelada','lista_espera_profissionais',(string)$id);
+    json_response(['success'=>true,'message'=>'Paciente removido da lista de espera. As ofertas pendentes foram invalidadas.']);
 }
 function professional_update_appointment(PDO $pdo,array $data): never {
     $s=require_professional();$id=required_string($data,'id');$pdo->beginTransaction();
@@ -683,16 +797,111 @@ function professional_update_appointment(PDO $pdo,array $data): never {
         $status=trim((string)($data['status']??$old['status']));$allowed=['solicitada','agendada','confirmada','atendida','cancelada','faltou'];if(!in_array($status,$allowed,true))json_response(['success'=>false,'message'=>'Status inválido.'],422);
         $date=trim((string)($data['data_consulta']??$old['data_consulta']));$time=trim((string)($data['horario']??substr((string)$old['horario'],0,5)));if(!valid_date($date)||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$time))json_response(['success'=>false,'message'=>'Data ou horário inválido.'],422);
         $changed=($date!==$old['data_consulta']||$time!==substr((string)$old['horario'],0,5));$reviving=in_array($old['status'],['cancelada','faltou'],true)&&!in_array($status,['cancelada','faltou'],true);$duration=(int)$old['duracao_minutos'];
-        if(($changed||$reviving)&&!in_array($status,['cancelada','faltou'],true)){$slots=professional_slots($pdo,(int)$s['id'],$date,$id);$selected=null;foreach($slots as $slot){if($slot['horario']===$time){$selected=$slot;break;}}if(!$selected)json_response(['success'=>false,'message'=>'O novo horário não está livre na agenda.'],409);$duration=(int)$selected['duracao'];}
+        if(($changed||$reviving)&&!in_array($status,['cancelada','faltou'],true)){$slots=professional_slots($pdo,(int)$s['id'],$date,$id,$duration);$selected=null;foreach($slots as $slot){if($slot['horario']===$time){$selected=$slot;break;}}if(!$selected)json_response(['success'=>false,'message'=>'O novo horário não está livre na agenda.'],409);$duration=(int)$selected['duracao'];}
         $cancel=trim((string)($data['cancelamento_motivo']??''));$paymentStatus=(string)($data['pagamento_status']??$old['pagamento_status']);if(!in_array($paymentStatus,['pendente','pago','dispensado'],true))$paymentStatus=$old['pagamento_status'];$method=trim((string)($data['forma_pagamento']??$old['forma_pagamento']??''));
         $q=$pdo->prepare("UPDATE consultas_profissionais SET data_consulta=?,horario=?,duracao_minutos=?,status=?,cancelamento_motivo=?,forma_pagamento=?,pagamento_status=?,confirmada_em=CASE WHEN ?='confirmada' THEN COALESCE(confirmada_em,NOW()) ELSE confirmada_em END,atendida_em=CASE WHEN ?='atendida' THEN COALESCE(atendida_em,NOW()) ELSE atendida_em END WHERE id=? AND profissional_id=?");
         $q->execute([$date,$time,$duration,$status,$cancel,$method?:null,$paymentStatus,$status,$status,$id,$s['id']]);$pdo->commit();
         audit_professional_event($pdo,(int)$s['id'],'consulta_atualizada','consultas_profissionais',$id,['status'=>$status,'remarcada'=>$changed]);
         if($old['status']!==$status||$changed){$q=$pdo->prepare('SELECT p.nome,p.email,pr.nome AS clinica,c.data_consulta,c.horario,c.status FROM consultas_profissionais c INNER JOIN pacientes p ON p.id=c.paciente_id INNER JOIN profissionais pr ON pr.id=c.profissional_id WHERE c.id=? AND c.profissional_id=?');$q->execute([$id,$s['id']]);$a=$q->fetch();if($a&&!empty($a['email'])){try{send_appointment_email($a['email'],$a['nome'],$a['clinica'],$a['data_consulta'],substr((string)$a['horario'],0,5),$a['status'],$id,'');}catch(Throwable $mailError){error_log('Falha ao avisar alteração de consulta '.$id.': '.$mailError->getMessage());}}}
-        if($status==='cancelada'&&$old['status']!=='cancelada')promote_professional_waitlist($pdo,(int)$s['id'],$date,$time);
-        json_response(['success'=>true,'message'=>'Consulta atualizada. Dados financeiros salvos permanecem imutáveis.']);
+        if($status==='cancelada'&&$old['status']!=='cancelada')$waitlistOffer=promote_professional_waitlist($pdo,(int)$s['id'],$date,$time,$id);
+        json_response(['success'=>true,'message'=>$status==='cancelada'?'Consulta cancelada.':'Consulta atualizada. Dados financeiros salvos permanecem imutáveis.','offerCreated'=>!empty($waitlistOffer),'emailSent'=>!empty($waitlistOffer['emailSent']),'offerId'=>$waitlistOffer['id']??null]);
     }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
 }
+function professional_agenda_types(PDO $pdo): never {$s=require_professional();$q=$pdo->prepare('SELECT id,nome,duracao_minutos AS duracaoMinutos,ativo FROM tipos_atendimento_profissionais WHERE profissional_id=? ORDER BY nome');$q->execute([$s['id']]);json_response(['success'=>true,'types'=>$q->fetchAll()]);}
+function professional_save_agenda_type(PDO $pdo,array $d): never {$s=require_professional();$name=trim((string)($d['nome']??''));$duration=(int)($d['duracao_minutos']??0);$id=(int)($d['id']??0);$active=filter_var($d['ativo']??true,FILTER_VALIDATE_BOOLEAN);if($name===''||strlen($name)>120||$duration<5||$duration>240)json_response(['success'=>false,'message'=>'Nome ou duração inválidos (5–240 minutos).'],422);if($id){$q=$pdo->prepare('UPDATE tipos_atendimento_profissionais SET nome=?,duracao_minutos=?,ativo=? WHERE id=? AND profissional_id=?');$q->execute([$name,$duration,$active,$id,$s['id']]);if(!$q->rowCount()){$q=$pdo->prepare('SELECT id FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=?');$q->execute([$id,$s['id']]);if(!$q->fetchColumn())json_response(['success'=>false,'message'=>'Tipo não encontrado.'],404);}}else{$q=$pdo->prepare('INSERT INTO tipos_atendimento_profissionais (profissional_id,nome,duracao_minutos,ativo) VALUES (?,?,?,?)');$q->execute([$s['id'],$name,$duration,$active]);$id=(int)$pdo->lastInsertId();}json_response(['success'=>true,'id'=>$id]);}
+function professional_agenda_blocks(PDO $pdo): never {$s=require_professional();$start=trim((string)($_GET['inicio']??''));$end=trim((string)($_GET['fim']??''));if(!valid_date($start)||!valid_date($end)||$end<$start)json_response(['success'=>false,'message'=>'Intervalo de datas inválido.'],422);$q=$pdo->prepare('SELECT id,data_inicio AS dataInicio,data_fim AS dataFim,hora_inicio AS horaInicio,hora_fim AS horaFim,motivo FROM bloqueios_agenda_profissionais WHERE profissional_id=? AND data_inicio<=? AND data_fim>=? ORDER BY data_inicio,hora_inicio');$q->execute([$s['id'],$end,$start]);json_response(['success'=>true,'blocks'=>$q->fetchAll()]);}
+function professional_save_agenda_block(PDO $pdo,array $d): never {$s=require_professional();$a=trim((string)($d['data_inicio']??''));$b=trim((string)($d['data_fim']??$a));$x=trim((string)($d['hora_inicio']??''));$y=trim((string)($d['hora_fim']??''));$why=trim((string)($d['motivo']??''));if(!valid_date($a)||!valid_date($b)||$b<$a||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$x)||!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/',$y)||$y<=$x||$why===''||strlen($why)>160)json_response(['success'=>false,'message'=>'Dados ou intervalo do bloqueio inválidos.'],422);$q=$pdo->prepare('INSERT INTO bloqueios_agenda_profissionais (profissional_id,data_inicio,data_fim,hora_inicio,hora_fim,motivo) VALUES (?,?,?,?,?,?)');$q->execute([$s['id'],$a,$b,$x,$y,$why]);json_response(['success'=>true,'id'=>(int)$pdo->lastInsertId()]);}
+function professional_delete_agenda_block(PDO $pdo,array $d): never {$s=require_professional();$id=(int)($d['id']??0);if(!$id)json_response(['success'=>false,'message'=>'Bloqueio inválido.'],422);$q=$pdo->prepare('DELETE FROM bloqueios_agenda_profissionais WHERE id=? AND profissional_id=?');$q->execute([$id,$s['id']]);if(!$q->rowCount())json_response(['success'=>false,'message'=>'Bloqueio não encontrado.'],404);json_response(['success'=>true]);}
+function professional_waitlist_offers(PDO $pdo): never {$s=require_professional();$q=$pdo->prepare("SELECT o.id,p.nome,p.telefone,o.data_consulta,o.horario,o.status,o.expira_em,t.nome AS tipoAtendimento FROM ofertas_vaga_profissionais o JOIN pacientes p ON p.id=o.paciente_id LEFT JOIN tipos_atendimento_profissionais t ON t.id=o.tipo_atendimento_id WHERE o.profissional_id=? ORDER BY o.id DESC");$q->execute([$s['id']]);json_response(['success'=>true,'offers'=>$q->fetchAll()]);}
+function professional_waitlist_offer_link(PDO $pdo, array $data): never {
+    $session = require_professional();
+    $id = (int)($data['id'] ?? 0);
+    if ($id < 1) json_response(['success'=>false,'message'=>'Oferta inválida.'], 422);
+    $q = $pdo->prepare("SELECT id FROM ofertas_vaga_profissionais WHERE id=? AND profissional_id=? AND status='pendente' AND expira_em>NOW()");
+    $q->execute([$id, $session['id']]);
+    if (!$q->fetchColumn()) json_response(['success'=>false,'message'=>'A oferta já não está pendente ou expirou.'], 409);
+    $token = bin2hex(random_bytes(32));
+    $q = $pdo->prepare("UPDATE ofertas_vaga_profissionais SET token_hash=? WHERE id=? AND profissional_id=? AND status='pendente' AND expira_em>NOW()");
+    $q->execute([hash('sha256', $token), $id, $session['id']]);
+    if ($q->rowCount() !== 1) json_response(['success'=>false,'message'=>'Não foi possível renovar o link da oferta. Atualize a lista e tente novamente.'], 409);
+    json_response(['success'=>true,'url'=>app_public_url().'?oferta_vaga='.rawurlencode($token),'message'=>'Novo link criado. Links anteriores desta oferta deixaram de funcionar.']);
+}
+function public_waitlist_offer(PDO $pdo, array $data): never {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') json_response(['success'=>false,'message'=>'Método não permitido.'], 405);
+    $token = (string)($data['token'] ?? '');
+    $operation = (string)($data['operation'] ?? 'view');
+    if (!in_array($operation, ['view','accept','decline'], true) || !preg_match('/^[a-f0-9]{64}$/', $token)) json_response(['success'=>false,'message'=>'Oferta inválida ou expirada.'], 410);
+
+    $pdo->beginTransaction();
+    try {
+        $q = $pdo->prepare('SELECT id,lista_espera_id,profissional_id,paciente_id,consulta_cancelada_id,data_consulta,horario,duracao_minutos,tipo_atendimento_id,status,expira_em FROM ofertas_vaga_profissionais WHERE token_hash=? FOR UPDATE');
+        $q->execute([hash('sha256', $token)]);
+        $offer = $q->fetch();
+        if (!$offer || $offer['status'] !== 'pendente') {
+            $pdo->rollBack();
+            json_response(['success'=>false,'message'=>'Oferta inválida, já respondida ou expirada.'], 410);
+        }
+        $expired = strtotime((string)$offer['expira_em']) <= time();
+        $q = $pdo->prepare("SELECT id FROM lista_espera_profissionais WHERE id=? AND profissional_id=? AND paciente_id=? AND status='pendente' FOR UPDATE");
+        $q->execute([$offer['lista_espera_id'], $offer['profissional_id'], $offer['paciente_id']]);
+        $queueStillPending = (bool)$q->fetchColumn();
+        if ($expired || !$queueStillPending) {
+            $status = $expired ? 'expirada' : 'cancelada';
+            $pdo->prepare('UPDATE ofertas_vaga_profissionais SET status=?,respondida_em=NOW() WHERE id=?')->execute([$status, $offer['id']]);
+            $pdo->commit();
+            if ($queueStillPending) promote_professional_waitlist($pdo,(int)$offer['profissional_id'],(string)$offer['data_consulta'],substr((string)$offer['horario'],0,5),$offer['consulta_cancelada_id']!==null?(string)$offer['consulta_cancelada_id']:null,(int)$offer['duracao_minutos'],$offer['tipo_atendimento_id']!==null?(int)$offer['tipo_atendimento_id']:null);
+            json_response(['success'=>false,'message'=>$expired?'Esta oferta expirou.':'A inscrição na lista de espera já não está ativa.'], 410);
+        }
+        if ($operation === 'view') {
+            $q = $pdo->prepare('SELECT p.nome AS clinica,t.nome AS tipo_atendimento FROM profissionais p LEFT JOIN tipos_atendimento_profissionais t ON t.id=? AND t.profissional_id=p.id WHERE p.id=?');
+            $q->execute([$offer['tipo_atendimento_id'], $offer['profissional_id']]);
+            $details = $q->fetch() ?: [];
+            $pdo->commit();
+            json_response(['success'=>true,'offer'=>['data_consulta'=>$offer['data_consulta'],'horario'=>substr((string)$offer['horario'],0,5),'expira_em'=>$offer['expira_em'],'clinica'=>$details['clinica']??'a clínica','tipoAtendimento'=>$details['tipo_atendimento']??null]]);
+        }
+        if ($operation === 'decline') {
+            $pdo->prepare("UPDATE ofertas_vaga_profissionais SET status='recusada',respondida_em=NOW() WHERE id=? AND status='pendente'")->execute([$offer['id']]);
+            $pdo->commit();
+            promote_professional_waitlist($pdo,(int)$offer['profissional_id'],(string)$offer['data_consulta'],substr((string)$offer['horario'],0,5),$offer['consulta_cancelada_id']!==null?(string)$offer['consulta_cancelada_id']:null,(int)$offer['duracao_minutos'],$offer['tipo_atendimento_id']!==null?(int)$offer['tipo_atendimento_id']:null);
+            json_response(['success'=>true,'message'=>'Oferta recusada. A vaga foi disponibilizada ao próximo paciente elegível, se existir.']);
+        }
+
+        $q = $pdo->prepare('SELECT id,nome,valor_consulta FROM profissionais WHERE id=? FOR UPDATE');
+        $q->execute([$offer['profissional_id']]);
+        $professional = $q->fetch();
+        $q = $pdo->prepare("SELECT id FROM consultas_profissionais WHERE paciente_id=? AND profissional_id=? AND data_consulta=? AND status NOT IN ('cancelada','faltou') LIMIT 1");
+        $q->execute([$offer['paciente_id'],$offer['profissional_id'],$offer['data_consulta']]);
+        if ($q->fetchColumn()) {
+            $pdo->prepare("UPDATE ofertas_vaga_profissionais SET status='cancelada',respondida_em=NOW() WHERE id=?")->execute([$offer['id']]);
+            $pdo->commit();
+            promote_professional_waitlist($pdo,(int)$offer['profissional_id'],(string)$offer['data_consulta'],substr((string)$offer['horario'],0,5),$offer['consulta_cancelada_id']!==null?(string)$offer['consulta_cancelada_id']:null,(int)$offer['duracao_minutos'],$offer['tipo_atendimento_id']!==null?(int)$offer['tipo_atendimento_id']:null);
+            json_response(['success'=>false,'message'=>'Já existe outra consulta ativa para este paciente nesta data. A vaga foi passada ao próximo paciente elegível.'], 409);
+        }
+        $slots = professional_slots($pdo,(int)$offer['profissional_id'],(string)$offer['data_consulta'],null,(int)$offer['duracao_minutos']);
+        $available = false;
+        foreach ($slots as $slot) if ($slot['horario'] === substr((string)$offer['horario'],0,5)) { $available = true; break; }
+        if (!$available) {
+            $pdo->prepare("UPDATE ofertas_vaga_profissionais SET status='expirada',respondida_em=NOW() WHERE id=?")->execute([$offer['id']]);
+            $pdo->commit();
+            promote_professional_waitlist($pdo,(int)$offer['profissional_id'],(string)$offer['data_consulta'],substr((string)$offer['horario'],0,5),$offer['consulta_cancelada_id']!==null?(string)$offer['consulta_cancelada_id']:null,(int)$offer['duracao_minutos'],$offer['tipo_atendimento_id']!==null?(int)$offer['tipo_atendimento_id']:null);
+            json_response(['success'=>false,'message'=>'A vaga já não está disponível. Foi passada ao próximo paciente elegível, se existir.'], 409);
+        }
+        $appointmentId = 'OFF' . bin2hex(random_bytes(12));
+        $q = $pdo->prepare("INSERT INTO consultas_profissionais (id,profissional_id,paciente_id,data_consulta,horario,duracao_minutos,assunto,valor,status,confirmada_em,tipo_atendimento_id) VALUES (?,?,?,?,?,?,?,?,'confirmada',NOW(),?)");
+        $q->execute([$appointmentId,$offer['profissional_id'],$offer['paciente_id'],$offer['data_consulta'],$offer['horario'],$offer['duracao_minutos'],'Vaga aceite da lista de espera',$professional['valor_consulta']??null,$offer['tipo_atendimento_id']]);
+        $q = $pdo->prepare("UPDATE lista_espera_profissionais SET status='agendado',consulta_id=? WHERE id=? AND profissional_id=? AND paciente_id=? AND status='pendente'");
+        $q->execute([$appointmentId,$offer['lista_espera_id'],$offer['profissional_id'],$offer['paciente_id']]);
+        if ($q->rowCount() !== 1) throw new RuntimeException('A inscrição na lista de espera mudou durante o aceite.');
+        $pdo->prepare("UPDATE ofertas_vaga_profissionais SET status='aceite',respondida_em=NOW(),consulta_id=? WHERE id=? AND status='pendente'")->execute([$appointmentId,$offer['id']]);
+        $pdo->commit();
+        criar_notificacoes_profissionais($pdo,(int)$offer['profissional_id'],(int)$offer['paciente_id'],$appointmentId,(string)$offer['data_consulta'],substr((string)$offer['horario'],0,5));
+        json_response(['success'=>true,'message'=>'Vaga confirmada. A confirmação e os lembretes por WhatsApp continuam pendentes; nenhuma mensagem foi enviada.']);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+}
+
 function subscription_plans(PDO $pdo): never { $q=$pdo->query('SELECT id,codigo,nome,valor_mensal AS valorMensal,limite_pacientes AS limitePacientes FROM planos_assinatura WHERE ativo=1 ORDER BY valor_mensal');json_response(['success'=>true,'plans'=>$q->fetchAll()]);}
 function professional_subscription(PDO $pdo): never { $s=require_professional();$q=$pdo->prepare('SELECT a.id,a.status,a.inicio,a.fim,p.nome AS plano,p.valor_mensal AS valorMensal,p.limite_pacientes AS limitePacientes FROM assinaturas_profissionais a INNER JOIN planos_assinatura p ON p.id=a.plano_id WHERE a.profissional_id=? ORDER BY a.id DESC LIMIT 1');$q->execute([$s['id']]);json_response(['success'=>true,'subscription'=>$q->fetch()?:null]);}
 function admin_professional_payments(PDO $pdo): never { $s=require_admin();if($s['tipo']!=='desenvolvedor')json_response(['success'=>false,'message'=>'Somente o desenvolvedor pode administrar pagamentos.'],403);$q=$pdo->query('SELECT pg.id,pg.profissional_id,pr.nome AS profissional,pg.valor,pg.status,pg.metodo,pg.criado_em AS criadoEm,a.id AS assinaturaId,pl.nome AS plano FROM pagamentos_profissionais pg INNER JOIN profissionais pr ON pr.id=pg.profissional_id LEFT JOIN assinaturas_profissionais a ON a.id=pg.assinatura_id LEFT JOIN planos_assinatura pl ON pl.id=a.plano_id ORDER BY pg.id DESC');json_response(['success'=>true,'payments'=>$q->fetchAll()]);}
@@ -2170,10 +2379,11 @@ function professional_save_schedule(PDO $pdo,array $data): never {
     audit_professional_event($pdo,(int)$s['id'],'agenda_semanal_atualizada','agendas_profissionais',(string)$s['id'],['dias_ativos'=>$activeDays]);
     professional_schedule($pdo);
 }
-function professional_slots(PDO $pdo,int $professionalId,string $date,?string $excludeAppointmentId=null): array {
+function professional_slots(PDO $pdo,int $professionalId,string $date,?string $excludeAppointmentId=null,?int $requestedDuration=null): array {
     if(!valid_date($date)||$date<date('Y-m-d'))return [];
     $weekday=(int)(new DateTimeImmutable($date))->format('N')-1;
     $q=$pdo->prepare('SELECT inicio,fim,duracao_minutos,pausa_inicio,pausa_fim FROM agendas_profissionais WHERE profissional_id=? AND dia_semana=? AND ativo=1 ORDER BY inicio');$q->execute([$professionalId,$weekday]);$shifts=$q->fetchAll();if(!$shifts)return [];
+    $bq=$pdo->prepare('SELECT hora_inicio,hora_fim FROM bloqueios_agenda_profissionais WHERE profissional_id=? AND data_inicio<=? AND data_fim>=?');$bq->execute([$professionalId,$date,$date]);$blocks=$bq->fetchAll();
     $q=$pdo->prepare("SELECT limite_diario FROM profissionais WHERE id=? AND status='ativo'");$q->execute([$professionalId]);$limit=(int)$q->fetchColumn();if($limit<1)return [];
     $sql="SELECT id,horario,duracao_minutos FROM consultas_profissionais WHERE profissional_id=? AND data_consulta=? AND status NOT IN ('cancelada','faltou')";$params=[$professionalId,$date];
     if($excludeAppointmentId!==null){$sql.=' AND id<>?';$params[]=$excludeAppointmentId;}
@@ -2181,16 +2391,17 @@ function professional_slots(PDO $pdo,int $professionalId,string $date,?string $e
     $countQ=$pdo->prepare("SELECT COUNT(*) FROM consultas_profissionais WHERE profissional_id=? AND data_consulta=? AND status NOT IN ('cancelada','faltou')".($excludeAppointmentId!==null?' AND id<>?':''));$countQ->execute($excludeAppointmentId!==null?[$professionalId,$date,$excludeAppointmentId]:[$professionalId,$date]);if((int)$countQ->fetchColumn()>=$limit)return [];
     $occupied=[];foreach($booked as $b){$start=(int)substr((string)$b['horario'],0,2)*60+(int)substr((string)$b['horario'],3,2);$occupied[]=[$start,$start+max(5,(int)$b['duracao_minutos'])];}
     $slots=[];$now=time();
-    foreach($shifts as $shift){$start=(int)substr((string)$shift['inicio'],0,2)*60+(int)substr((string)$shift['inicio'],3,2);$end=(int)substr((string)$shift['fim'],0,2)*60+(int)substr((string)$shift['fim'],3,2);$duration=max(5,(int)$shift['duracao_minutos']);
+    foreach($shifts as $shift){$start=(int)substr((string)$shift['inicio'],0,2)*60+(int)substr((string)$shift['inicio'],3,2);$end=(int)substr((string)$shift['fim'],0,2)*60+(int)substr((string)$shift['fim'],3,2);$duration=$requestedDuration??max(5,(int)$shift['duracao_minutos']);if($duration<5||$duration>240)continue;
         $pauseStart=$shift['pausa_inicio']?((int)substr((string)$shift['pausa_inicio'],0,2)*60+(int)substr((string)$shift['pausa_inicio'],3,2)):null;$pauseEnd=$shift['pausa_fim']?((int)substr((string)$shift['pausa_fim'],0,2)*60+(int)substr((string)$shift['pausa_fim'],3,2)):null;
-        for($m=$start;$m+$duration<=$end;$m+=$duration){$finish=$m+$duration;if($pauseStart!==null&&$m<$pauseEnd&&$finish>$pauseStart)continue;if($date===date('Y-m-d')&&strtotime($date.' '.sprintf('%02d:%02d',$m/60,$m%60).':00')<=$now)continue;$busy=false;foreach($occupied as [$a,$b])if($m<$b&&$finish>$a){$busy=true;break;}if(!$busy)$slots[]=['horario'=>sprintf('%02d:%02d',intdiv($m,60),$m%60),'duracao'=>$duration];}
+        for($m=$start;$m+$duration<=$end;$m+=$duration){$finish=$m+$duration;if($pauseStart!==null&&$m<$pauseEnd&&$finish>$pauseStart)continue;if($date===date('Y-m-d')&&strtotime($date.' '.sprintf('%02d:%02d',$m/60,$m%60).':00')<=$now)continue;$busy=false;foreach($occupied as [$a,$b])if($m<$b&&$finish>$a){$busy=true;break;}foreach($blocks as $bl){$a=(int)substr((string)$bl['hora_inicio'],0,2)*60+(int)substr((string)$bl['hora_inicio'],3,2);$b=(int)substr((string)$bl['hora_fim'],0,2)*60+(int)substr((string)$bl['hora_fim'],3,2);if($m<$b&&$finish>$a){$busy=true;break;}}if(!$busy)$slots[]=['horario'=>sprintf('%02d:%02d',intdiv($m,60),$m%60),'duracao'=>$duration];}
     }
     return $slots;
 }
 function public_clinic_slots(PDO $pdo,string $slug,string $date): never {
     if(!valid_date($date)||$date<date('Y-m-d'))json_response(['success'=>false,'message'=>'Escolha uma data futura válida.'],422);
     $q=$pdo->prepare("SELECT id,confirmacao_automatica AS confirmacaoAutomatica,cancelamento_ate_horas AS cancelamentoAteHoras,remarcacao_ate_horas AS remarcacaoAteHoras FROM profissionais WHERE slug=? AND status='ativo'");$q->execute([$slug]);$p=$q->fetch();if(!$p)json_response(['success'=>false,'message'=>'Clínica não encontrada.'],404);
-    json_response(['success'=>true,'slots'=>professional_slots($pdo,(int)$p['id'],$date),'confirmacaoAutomatica'=>database_bool($p['confirmacaoAutomatica']??false)]);
+    $typeId=(int)($_GET['tipo_atendimento_id']??0);$duration=null;if($typeId){$t=$pdo->prepare('SELECT duracao_minutos FROM tipos_atendimento_profissionais WHERE id=? AND profissional_id=? AND ativo=1');$t->execute([$typeId,$p['id']]);$duration=$t->fetchColumn();if(!$duration)json_response(['success'=>false,'message'=>'Tipo de atendimento inválido.'],422);}elseif(isset($_GET['duracao_minutos'])&&$_GET['duracao_minutos']!==''){$requested=(int)$_GET['duracao_minutos'];if($requested<5||$requested>240)json_response(['success'=>false,'message'=>'Duração inválida.'],422);$duration=$requested;}
+    json_response(['success'=>true,'slots'=>professional_slots($pdo,(int)$p['id'],$date,null,$duration?(int)$duration:null),'confirmacaoAutomatica'=>database_bool($p['confirmacaoAutomatica']??false)]);
 }
 function email_delivery_configured(): bool {return (bool)(getenv('RESEND_API_KEY')&&getenv('MAIL_FROM')&&getenv('APP_URL'));}
 function app_public_url(): string {
@@ -2248,22 +2459,22 @@ function appointment_policy_allows(string $date,string $time,int $hours): bool {
 function public_clinic_manage(PDO $pdo,array $data): never {
     $token=trim((string)($data['token']??''));$operation=trim((string)($data['operation']??'view'));if(!preg_match('/^[a-f0-9]{64}$/',$token))json_response(['success'=>false,'message'=>'Link inválido ou expirado.'],403);
     $hash=hash('sha256',$token);$pdo->beginTransaction();
-    try{$q=$pdo->prepare('SELECT c.id,c.profissional_id,c.data_consulta,c.horario,c.duracao_minutos,c.status,c.assunto,p.nome AS clinica,p.slug,p.cancelamento_ate_horas,p.remarcacao_ate_horas FROM consultas_profissionais c INNER JOIN profissionais p ON p.id=c.profissional_id WHERE c.manage_token_hash=? LIMIT 1');$q->execute([$hash]);$a=$q->fetch();if(!$a){$pdo->rollBack();json_response(['success'=>false,'message'=>'Agendamento não encontrado ou link inválido.'],404);}
+    try{$q=$pdo->prepare('SELECT c.id,c.profissional_id,c.data_consulta,c.horario,c.duracao_minutos,c.tipo_atendimento_id,c.status,c.assunto,p.nome AS clinica,p.slug,p.cancelamento_ate_horas,p.remarcacao_ate_horas FROM consultas_profissionais c INNER JOIN profissionais p ON p.id=c.profissional_id WHERE c.manage_token_hash=? LIMIT 1');$q->execute([$hash]);$a=$q->fetch();if(!$a){$pdo->rollBack();json_response(['success'=>false,'message'=>'Agendamento não encontrado ou link inválido.'],404);}
         $lock=$pdo->prepare('SELECT id FROM profissionais WHERE id=? FOR UPDATE');$lock->execute([$a['profissional_id']]);
-        $q=$pdo->prepare('SELECT c.id,c.profissional_id,c.data_consulta,c.horario,c.duracao_minutos,c.status,c.assunto,p.nome AS clinica,p.slug,p.cancelamento_ate_horas,p.remarcacao_ate_horas FROM consultas_profissionais c INNER JOIN profissionais p ON p.id=c.profissional_id WHERE c.manage_token_hash=? LIMIT 1 FOR UPDATE');$q->execute([$hash]);$a=$q->fetch();if(!$a){$pdo->rollBack();json_response(['success'=>false,'message'=>'Agendamento não encontrado.'],404);}
-        if($operation==='view'){$pdo->commit();json_response(['success'=>true,'appointment'=>['id'=>$a['id'],'clinica'=>$a['clinica'],'slug'=>$a['slug'],'data'=>$a['data_consulta'],'horario'=>substr((string)$a['horario'],0,5),'status'=>$a['status'],'assunto'=>$a['assunto'],'cancelamentoAteHoras'=>(int)$a['cancelamento_ate_horas'],'remarcacaoAteHoras'=>(int)$a['remarcacao_ate_horas']]]);}
+        $q=$pdo->prepare('SELECT c.id,c.profissional_id,c.data_consulta,c.horario,c.duracao_minutos,c.tipo_atendimento_id,c.status,c.assunto,p.nome AS clinica,p.slug,p.cancelamento_ate_horas,p.remarcacao_ate_horas FROM consultas_profissionais c INNER JOIN profissionais p ON p.id=c.profissional_id WHERE c.manage_token_hash=? LIMIT 1 FOR UPDATE');$q->execute([$hash]);$a=$q->fetch();if(!$a){$pdo->rollBack();json_response(['success'=>false,'message'=>'Agendamento não encontrado.'],404);}
+        if($operation==='view'){$pdo->commit();json_response(['success'=>true,'appointment'=>['id'=>$a['id'],'clinica'=>$a['clinica'],'slug'=>$a['slug'],'data'=>$a['data_consulta'],'horario'=>substr((string)$a['horario'],0,5),'tipo_atendimento_id'=>$a['tipo_atendimento_id'],'duracao_minutos'=>(int)$a['duracao_minutos'],'status'=>$a['status'],'assunto'=>$a['assunto'],'cancelamentoAteHoras'=>(int)$a['cancelamento_ate_horas'],'remarcacaoAteHoras'=>(int)$a['remarcacao_ate_horas']]]);}
         if(in_array($a['status'],['cancelada','atendida','faltou'],true)){$pdo->rollBack();json_response(['success'=>false,'message'=>'Este agendamento não pode mais ser alterado.'],409);}
         if($operation==='cancel'){
             if(!appointment_policy_allows($a['data_consulta'],substr((string)$a['horario'],0,5),(int)$a['cancelamento_ate_horas'])){$pdo->rollBack();json_response(['success'=>false,'message'=>'O prazo para cancelamento on-line expirou. Entre em contato com a clínica.'],409);}
-            $pdo->prepare("UPDATE consultas_profissionais SET status='cancelada',cancelamento_motivo='Cancelamento solicitado pelo paciente' WHERE id=?")->execute([$a['id']]);$pdo->commit();audit_professional_event($pdo,(int)$a['profissional_id'],'consulta_cancelada_pelo_paciente','consultas_profissionais',(string)$a['id']);try{promote_professional_waitlist($pdo,(int)$a['profissional_id'],$a['data_consulta'],substr((string)$a['horario'],0,5));}catch(Throwable $waitError){error_log('Falha ao processar lista de espera após cancelamento: '.$waitError->getMessage());}
+            $pdo->prepare("UPDATE consultas_profissionais SET status='cancelada',cancelamento_motivo='Cancelamento solicitado pelo paciente' WHERE id=?")->execute([$a['id']]);$pdo->commit();audit_professional_event($pdo,(int)$a['profissional_id'],'consulta_cancelada_pelo_paciente','consultas_profissionais',(string)$a['id']);try{promote_professional_waitlist($pdo,(int)$a['profissional_id'],$a['data_consulta'],substr((string)$a['horario'],0,5),(string)$a['id']);}catch(Throwable $waitError){error_log('Falha ao processar lista de espera após cancelamento: '.$waitError->getMessage());}
             $q=$pdo->prepare('SELECT p.nome,p.email FROM consultas_profissionais c INNER JOIN pacientes p ON p.id=c.paciente_id WHERE c.id=?');$q->execute([$a['id']]);$patient=$q->fetch();if($patient&&!empty($patient['email'])){try{send_appointment_email($patient['email'],$patient['nome'],$a['clinica'],$a['data_consulta'],substr((string)$a['horario'],0,5),'cancelada',(string)$a['id'],'');}catch(Throwable $e){error_log('Falha ao enviar cancelamento: '.$e->getMessage());}}
             json_response(['success'=>true,'message'=>'Consulta cancelada.']);
         }
         if($operation==='reschedule'){
             if(!appointment_policy_allows($a['data_consulta'],substr((string)$a['horario'],0,5),(int)$a['remarcacao_ate_horas'])){$pdo->rollBack();json_response(['success'=>false,'message'=>'O prazo para remarcação on-line expirou. Entre em contato com a clínica.'],409);}
             $date=trim((string)($data['data_consulta']??''));$time=trim((string)($data['horario']??''));if(!valid_date($date)||!preg_match('/^([01]\\d|2[0-3]):[0-5]\\d$/',$time)){$pdo->rollBack();json_response(['success'=>false,'message'=>'Escolha uma data e horário válidos.'],422);}
-            $slots=professional_slots($pdo,(int)$a['profissional_id'],$date,(string)$a['id']);$selected=null;foreach($slots as $slot){if($slot['horario']===$time){$selected=$slot;break;}}if(!$selected){$pdo->rollBack();json_response(['success'=>false,'message'=>'Esse horário não está mais disponível.'],409);}
-            $pdo->prepare('UPDATE consultas_profissionais SET data_consulta=?,horario=?,duracao_minutos=? WHERE id=?')->execute([$date,$time,$selected['duracao'],$a['id']]);$pdo->commit();audit_professional_event($pdo,(int)$a['profissional_id'],'consulta_remarcada_pelo_paciente','consultas_profissionais',(string)$a['id'],['data'=>$date,'horario'=>$time]);
+            $slots=professional_slots($pdo,(int)$a['profissional_id'],$date,(string)$a['id'],(int)$a['duracao_minutos']);$selected=null;foreach($slots as $slot){if($slot['horario']===$time){$selected=$slot;break;}}if(!$selected){$pdo->rollBack();json_response(['success'=>false,'message'=>'Esse horário não está mais disponível.'],409);}
+            $pdo->prepare('UPDATE consultas_profissionais SET data_consulta=?,horario=?,duracao_minutos=? WHERE id=?')->execute([$date,$time,(int)$a['duracao_minutos'],$a['id']]);$pdo->commit();audit_professional_event($pdo,(int)$a['profissional_id'],'consulta_remarcada_pelo_paciente','consultas_profissionais',(string)$a['id'],['data'=>$date,'horario'=>$time]);
             $q=$pdo->prepare('SELECT p.nome,p.email FROM consultas_profissionais c INNER JOIN pacientes p ON p.id=c.paciente_id WHERE c.id=?');$q->execute([$a['id']]);$patient=$q->fetch();if($patient&&!empty($patient['email'])){try{send_appointment_email($patient['email'],$patient['nome'],$a['clinica'],$date,$time,$a['status'],(string)$a['id'],'');}catch(Throwable $e){error_log('Falha ao enviar remarcação: '.$e->getMessage());}}
             json_response(['success'=>true,'message'=>'Consulta remarcada.','data'=>$date,'horario'=>$time]);
         }
