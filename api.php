@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/common.php';
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/central_control_api.php';
 $action = is_string($_GET['action'] ?? null) ? $_GET['action'] : '';
 $isProfessionalAction = str_starts_with($action, 'professional_');
 $professionalSessionLifetime = max(SESSION_ABSOLUTE_TIMEOUT, (int)ini_get('session.gc_maxlifetime'));
@@ -14,10 +15,14 @@ try {
     enforce_session_lifetime();
     validate_professional_session($pdo);
     if ($isProfessionalAction) refresh_professional_session_cookie();
-    // As ações da clínica usam autenticação profissional; novas escritas de ficha também exigem CSRF.
+    // Escritas profissionais e administrativas exigem CSRF; endpoints públicos/webhook são excepções explícitas.
     $patientWriteActions = ['professional_add_patient_event', 'professional_patient_upload_document'];
-    $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && $action !== 'public_waitlist_offer' && (!str_starts_with((string)$action, 'professional_') || in_array($action, $patientWriteActions, true));
+    $professionalWriteActions = array_merge($patientWriteActions, ['professional_open_platform_ticket', 'professional_central_announcement_read']);
+    $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && $action !== 'public_waitlist_offer' && (!str_starts_with((string)$action, 'professional_') || in_array($action, $professionalWriteActions, true));
     if ($requiresCsrf) require_csrf();
+    if (str_starts_with($action, 'central_') || in_array($action, ['professional_open_platform_ticket', 'professional_platform_tickets', 'professional_central_announcements', 'professional_central_announcement_read'], true)) {
+        central_dispatch($pdo, $action);
+    }
     switch ($action) {
         case 'csrf_token': json_response(['success'=>true,'csrf_token'=>$_SESSION['_csrf_token'] ?? rotate_csrf_token()]); break;
         case 'professional_verify_email': professional_verify_email($pdo, trim((string)($_GET['token'] ?? ''))); break;
@@ -508,6 +513,7 @@ function professional_login(PDO $pdo, array $data): never {
     if($p['status']==='pendente') { $pdo->prepare("UPDATE profissionais SET status='ativo' WHERE id=? AND status='pendente'")->execute([$p['id']]); $p['status']='ativo'; }
     if($p['status']!=='ativo') json_response(['success'=>false,'message'=>'Esta conta está suspensa. Entre em contato com o administrador.'],403);
     $p=ensure_professional_public_slug($pdo,$p);
+    $pdo->prepare('UPDATE profissionais SET ultimo_acesso_em=CURRENT_TIMESTAMP WHERE id=?')->execute([$p['id']]);
     auth_clear_attempts($pdo,$key); session_regenerate_id(true); rotate_csrf_token();
     $_SESSION['_auth_created_at']=time(); $_SESSION['_last_activity']=time();
     $_SESSION['professional']=['id'=>(int)$p['id'],'email'=>$p['email'],'nome'=>$p['nome'],'slug'=>$p['slug']??'','auth_version'=>(int)$p['auth_version']];
@@ -1016,8 +1022,8 @@ function public_waitlist_offer(PDO $pdo, array $data): never {
     }
 }
 
-function subscription_plans(PDO $pdo): never { $q=$pdo->query('SELECT id,codigo,nome,valor_mensal AS valorMensal,limite_pacientes AS limitePacientes FROM planos_assinatura WHERE ativo=1 ORDER BY valor_mensal');json_response(['success'=>true,'plans'=>$q->fetchAll()]);}
-function professional_subscription(PDO $pdo): never { $s=require_professional();$q=$pdo->prepare('SELECT a.id,a.status,a.inicio,a.fim,p.nome AS plano,p.valor_mensal AS valorMensal,p.limite_pacientes AS limitePacientes FROM assinaturas_profissionais a INNER JOIN planos_assinatura p ON p.id=a.plano_id WHERE a.profissional_id=? ORDER BY a.id DESC LIMIT 1');$q->execute([$s['id']]);json_response(['success'=>true,'subscription'=>$q->fetch()?:null]);}
+function subscription_plans(PDO $pdo): never { $q=$pdo->query('SELECT id,codigo,nome,valor_mensal AS valorMensal,limite_pacientes AS limitePacientes FROM planos_assinatura WHERE ativo=1 ORDER BY valor_mensal');json_response(['success'=>true,'plans'=>$q->fetchAll(),'billingEnabled'=>false]);}
+function professional_subscription(PDO $pdo): never { $s=require_professional();$q=$pdo->prepare("SELECT a.id,CASE WHEN a.status='ativa' AND a.fim IS NOT NULL AND a.fim<CURRENT_DATE THEN 'expirada' ELSE a.status END AS status,a.inicio,a.fim,a.is_trial AS isTrial,a.trial_reason AS trialReason,p.nome AS plano,p.valor_mensal AS valorMensal,p.limite_pacientes AS limitePacientes FROM assinaturas_profissionais a INNER JOIN planos_assinatura p ON p.id=a.plano_id WHERE a.profissional_id=? ORDER BY a.id DESC LIMIT 1");$q->execute([$s['id']]);json_response(['success'=>true,'subscription'=>$q->fetch()?:null,'billingEnabled'=>false]);}
 function admin_professional_payments(PDO $pdo): never { $s=require_admin();if($s['tipo']!=='desenvolvedor')json_response(['success'=>false,'message'=>'Somente o desenvolvedor pode administrar pagamentos.'],403);$q=$pdo->query('SELECT pg.id,pg.profissional_id,pr.nome AS profissional,pg.valor,pg.status,pg.metodo,pg.criado_em AS criadoEm,a.id AS assinaturaId,pl.nome AS plano FROM pagamentos_profissionais pg INNER JOIN profissionais pr ON pr.id=pg.profissional_id LEFT JOIN assinaturas_profissionais a ON a.id=pg.assinatura_id LEFT JOIN planos_assinatura pl ON pl.id=a.plano_id ORDER BY pg.id DESC');json_response(['success'=>true,'payments'=>$q->fetchAll()]);}
 function admin_update_professional_payment(PDO $pdo,array $data): never { $s=require_admin();if($s['tipo']!=='desenvolvedor')json_response(['success'=>false,'message'=>'Somente o desenvolvedor pode aprovar pagamentos.'],403);$id=(int)($data['id']??0);$status=required_string($data,'status');if(!in_array($status,['aprovado','recusado','estornado','manual'],true))json_response(['success'=>false,'message'=>'Status de pagamento inválido.'],422);$pdo->beginTransaction();$q=$pdo->prepare('SELECT profissional_id,assinatura_id FROM pagamentos_profissionais WHERE id=? FOR UPDATE');$q->execute([$id]);$pay=$q->fetch();if(!$pay){$pdo->rollBack();json_response(['success'=>false,'message'=>'Pagamento não encontrado.'],404);}$q=$pdo->prepare('UPDATE pagamentos_profissionais SET status=?,pago_em=IF(? IN (\'aprovado\',\'manual\'),NOW(),NULL) WHERE id=?');$q->execute([$status,$status,$id]);if($pay['assinatura_id']){$subStatus=$status==='aprovado'||$status==='manual'?'ativa':($status==='estornado'?'cancelada':'inadimplente');$q=$pdo->prepare('UPDATE assinaturas_profissionais SET status=?,inicio=IF(?=\'ativa\' AND inicio IS NULL,CURDATE(),inicio),fim=IF(?=\'ativa\',DATE_ADD(CURDATE(),INTERVAL 1 MONTH),fim) WHERE id=?');$q->execute([$subStatus,$subStatus,$subStatus,$pay['assinatura_id']]);}$pdo->commit();audit_event($pdo,'pagamento_profissional_atualizado','pagamentos_profissionais',(string)$id,['status'=>$status]);json_response(['success'=>true,'status'=>$status]);}
 
@@ -1032,13 +1038,8 @@ function asaas_request(string $method,string $path,array $payload=[]): array {
     $data=json_decode($raw,true)?:[]; if($http<200||$http>=300) throw new RuntimeException((string)($data['errors'][0]['description']??'O Asaas recusou a cobrança.')); return $data;
 }
 function professional_start_subscription(PDO $pdo,array $data): never {
-    $s=require_professional();$plan=(int)($data['plano_id']??0);$metodo=trim((string)($data['metodo']??''));
-    if(!in_array($metodo,['pix','cartao','boleto'],true))json_response(['success'=>false,'message'=>'Escolha PIX, cartão ou boleto.'],422);
-    $q=$pdo->prepare('SELECT id,valor_mensal,nome FROM planos_assinatura WHERE id=? AND ativo=1');$q->execute([$plan]);$p=$q->fetch();if(!$p)json_response(['success'=>false,'message'=>'Plano não encontrado.'],404);
-    $pdo->beginTransaction();$q=$pdo->prepare('INSERT INTO assinaturas_profissionais (profissional_id,plano_id,status,gateway) VALUES (?,?,\'ativa\',\'demonstracao\')');$q->execute([$s['id'],$plan]);$sub=(int)$pdo->lastInsertId();
-    $q=$pdo->prepare('UPDATE assinaturas_profissionais SET inicio=CURDATE(),fim=DATE_ADD(CURDATE(),INTERVAL 1 MONTH) WHERE id=?');$q->execute([$sub]);
-    $q=$pdo->prepare('INSERT INTO pagamentos_profissionais (profissional_id,assinatura_id,valor,status,metodo,gateway,pago_em) VALUES (?,?,?,\'manual\',?,\'demonstracao\',NOW())');$q->execute([$s['id'],$sub,$p['valor_mensal'],$metodo]);$pdo->commit();
-    json_response(['success'=>true,'message'=>'Demonstração ativada. Nenhuma cobrança real foi criada.','subscription_id'=>$sub,'status'=>'ativa','metodo'=>$metodo]);
+    require_professional();
+    json_response(['success'=>false,'message'=>'As cobranças estão desativadas. Acesso de teste grátis é concedido manualmente pela equipe Acessa+ Saúde.'],403);
 }
 
 function aplicar_status_pagamento_asaas(PDO $pdo,string $paymentId,string $status): void {
@@ -1772,7 +1773,7 @@ function admin_change_password(PDO $pdo, array $data): never
 
 function admin_logout(): never
 {
-    unset($_SESSION['admin']);$_SESSION['_auth_created_at']=time();$_SESSION['_last_activity']=time();session_regenerate_id(true);rotate_csrf_token();json_response(['success'=>true,'csrf_token'=>$_SESSION['_csrf_token']]);
+    unset($_SESSION['admin'],$_SESSION['central_mfa_verified'],$_SESSION['central_mfa_admin_id'],$_SESSION['central_access_audited'],$_SESSION['central_mfa_attempts'],$_SESSION['central_mfa_attempt_window']);$_SESSION['_auth_created_at']=time();$_SESSION['_last_activity']=time();session_regenerate_id(true);rotate_csrf_token();json_response(['success'=>true,'csrf_token'=>$_SESSION['_csrf_token']]);
 }
 function admin_audit(PDO $pdo): never
 {
@@ -1911,6 +1912,7 @@ function login_admin(PDO $pdo, array $data): never
     rotate_csrf_token();
     $_SESSION['_auth_created_at']=time(); $_SESSION['_last_activity']=time();
 
+    unset($_SESSION['central_mfa_verified'],$_SESSION['central_mfa_admin_id'],$_SESSION['central_access_audited'],$_SESSION['central_mfa_attempts'],$_SESSION['central_mfa_attempt_window']);
     $_SESSION['admin'] = [
         'id' => (int)$admin['id'],
         'tipo' => $admin['tipo'],
