@@ -436,7 +436,7 @@ body:has(#portalChooserSection:not(.hidden)) .site-footer p { color: rgba(255,25
 .patient-profile-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
 .patient-profile-heading h3{margin:4px 0 0;color:#16474b;font-size:22px}
 .patient-profile-heading small{color:#71898b}
-.patient-profile-tabs{display:flex;gap:6px;overflow-x:auto;border-bottom:1px solid #dcebea;padding-bottom:8px;margin:0 -2px 18px;scrollbar-width:thin}
+.patient-profile-tabs{display:flex;flex-wrap:wrap;gap:6px;overflow-x:visible;border-bottom:1px solid #dcebea;padding-bottom:8px;margin:0 -2px 18px;scrollbar-width:thin}
 .patient-profile-tabs button{flex:0 0 auto;border:0;border-radius:9px;padding:9px 11px;background:transparent;color:#496b6c;font:inherit;font-size:13px;font-weight:600;line-height:1.25;cursor:pointer}
 .patient-profile-tabs button:hover,.patient-profile-tabs button.active{background:#e8f7f5;color:#087c7f}
 .patient-profile-tabs button:focus-visible{outline:3px solid rgba(11,159,159,.28)}
@@ -462,7 +462,7 @@ body:has(#portalChooserSection:not(.hidden)) .site-footer p { color: rgba(255,25
 .patient-storage-notice{margin:10px 0;border-left:4px solid #d9a83d}
 .patient-storage-notice strong{color:#16474b}
 @media(max-width:1050px){.patient-workspace{grid-template-columns:1fr}.patient-directory,.patient-profile{width:100%}}
-@media(max-width:600px){.patient-directory,.patient-profile{padding:14px;border-radius:14px}.patient-list-card{align-items:flex-start;flex-direction:column}.patient-list-card .btn{width:100%}.patient-detail-grid,.patient-inline-form{grid-template-columns:1fr}.patient-detail-wide{grid-column:auto}.patient-profile-heading h3{font-size:19px}.patient-profile-tabs button{padding:9px 10px}.patient-form-actions{flex-wrap:wrap}}
+@media(max-width:600px){.patient-directory,.patient-profile{padding:14px;border-radius:14px}.patient-list-card{align-items:flex-start;flex-direction:column}.patient-list-card .btn{width:100%}.patient-detail-grid,.patient-inline-form{grid-template-columns:1fr}.patient-detail-wide{grid-column:auto}.patient-profile-heading h3{font-size:19px}.patient-profile-tabs{flex-wrap:nowrap;overflow-x:auto}.patient-profile-tabs button{padding:9px 10px}.patient-form-actions{flex-wrap:wrap}}
 
 /* Portal profissional: navegação lateral fixa, estados pastel e painel personalizável. */
 .app-shell.professional-mode .professional-tabs{display:none}
@@ -637,3 +637,7 @@ body:has(#portalChooserSection:not(.hidden)) .portal-choice-grid{grid-template-c
 .admin-modal .admin-header>div{min-width:0}
 .admin-modal .admin-header .btn{white-space:nowrap}
 @media(max-width:650px){.admin-modal .admin-header{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.admin-modal .admin-header>div{grid-column:1/-1}.admin-modal .admin-header .btn{width:100%;padding-inline:9px}}
+
+/* Anamnese e documentos clínicos na ficha individual */
+.clinical-record{border:1px solid #d8e9e9;border-radius:14px;padding:16px;margin:12px 0;background:#fff}.clinical-record>div:first-child{display:flex;justify-content:space-between;gap:12px;align-items:center}.clinical-record small{color:#70888a}.clinical-summary{margin:10px 0;color:#46676a;white-space:pre-wrap}.clinical-warning{background:#fff7df;border:1px solid #ead69a;color:#6c5512;margin:14px 0;line-height:1.55}.clinical-confirm-notice{background:#eef9f7;margin:12px 0}.clinical-item{border:1px solid #d9e9e9;border-radius:14px;padding:14px;margin:12px 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.clinical-item legend{font-weight:800;color:#0a7779;padding:0 6px}.clinical-item .btn{grid-column:1/-1;justify-self:start;margin-top:10px}.patient-profile-tabs button{white-space:nowrap}
+@media(max-width:700px){.clinical-record>div:first-child{align-items:flex-start;flex-direction:column}.clinical-item{grid-template-columns:1fr}.clinical-item .btn{grid-column:1}}

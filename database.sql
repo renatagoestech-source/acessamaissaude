@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS profissionais (
     horario_funcionamento VARCHAR(180) NULL,
     aviso_publico TEXT NULL,
     mensagem_pos_venda TEXT NULL,
+    rodape_documento VARCHAR(1000) NULL,
     limite_diario INT UNSIGNED NOT NULL DEFAULT 12,
     confirmacao_automatica TINYINT(1) NOT NULL DEFAULT 1,
     cancelamento_ate_horas SMALLINT UNSIGNED NOT NULL DEFAULT 24,
@@ -386,6 +387,46 @@ CREATE TABLE IF NOT EXISTS prontuarios_profissionais (
     INDEX idx_prontuario_paciente (profissional_id,paciente_id,criado_em),
     CONSTRAINT fk_pront_profissional FOREIGN KEY (profissional_id) REFERENCES profissionais(id) ON DELETE RESTRICT,
     CONSTRAINT fk_pront_paciente FOREIGN KEY (paciente_id) REFERENCES pacientes(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+
+CREATE TABLE IF NOT EXISTS anamnese_profissionais (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    profissional_id INT UNSIGNED NOT NULL,
+    paciente_id INT UNSIGNED NOT NULL,
+    consulta_id VARCHAR(60) NULL,
+    status ENUM('rascunho','finalizado','retificada') NOT NULL DEFAULT 'rascunho',
+    conteudo JSON NOT NULL,
+    marca_snapshot JSON NULL,
+    retifica_id BIGINT UNSIGNED NULL,
+    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    finalizado_em DATETIME NULL,
+    INDEX idx_anamnese_prof_paciente_data (profissional_id,paciente_id,criado_em,id),
+    INDEX idx_anamnese_retifica (retifica_id),
+    INDEX idx_anamnese_consulta (consulta_id),
+    CONSTRAINT fk_anamnese_vinculo FOREIGN KEY (profissional_id,paciente_id) REFERENCES profissional_pacientes(profissional_id,paciente_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_anamnese_consulta FOREIGN KEY (consulta_id) REFERENCES consultas_profissionais(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS receituarios_profissionais (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    profissional_id INT UNSIGNED NOT NULL,
+    paciente_id INT UNSIGNED NOT NULL,
+    consulta_id VARCHAR(60) NULL,
+    status ENUM('rascunho','finalizado','retificada','cancelado') NOT NULL DEFAULT 'rascunho',
+    conteudo JSON NOT NULL,
+    marca_snapshot JSON NULL,
+    retifica_id BIGINT UNSIGNED NULL,
+    cancelamento_motivo VARCHAR(1000) NULL,
+    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    finalizado_em DATETIME NULL,
+    INDEX idx_receituario_prof_paciente_data (profissional_id,paciente_id,criado_em,id),
+    INDEX idx_receituario_retifica (retifica_id),
+    INDEX idx_receituario_consulta (consulta_id),
+    CONSTRAINT fk_receituario_vinculo FOREIGN KEY (profissional_id,paciente_id) REFERENCES profissional_pacientes(profissional_id,paciente_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_receituario_consulta FOREIGN KEY (consulta_id) REFERENCES consultas_profissionais(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS tokens_profissionais (

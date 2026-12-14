@@ -38,7 +38,7 @@ const ignore = new Set([
   'if', 'for', 'while', 'switch', 'catch', 'setTimeout', 'setInterval',
   'alert', 'prompt', 'confirm', 'JSON', 'Number', 'String', 'Math', 'Date',
   'URL', 'URLSearchParams', 'encodeURIComponent', 'decodeURIComponent',
-  'console', 'fetch', 'print'
+  'console', 'fetch', 'print', 'assign'
 ]);
 const missing = new Set();
 for (const match of html.matchAll(/on(?:click|change|input|blur|submit)\s*=\s*"([^"]+)"/gi)) {
@@ -496,3 +496,40 @@ function testPatientManagementFeature() {
 }
 
 testPatientManagementFeature();
+
+function testClinicalFrontendContract() {
+  assert.match(js, /\['anamnese','Anamnese'\]/);
+  assert.match(js, /\['receituarios','Receituários'\]/);
+  assert.match(html, /id="profSetRodapeDocumento"/);
+  for (const action of ['professional_clinical_records','professional_clinical_save','professional_clinical_finalize','professional_clinical_cancel_prescription','professional_clinical_printed']) assert.ok(js.includes(action), `Frontend precisa usar ${action}`);
+  assert.match(js, /let patientClinical =/);
+  assert.match(js, /let clinicalEdit =/);
+  assert.match(js, /const id=a\.consultaId\?\?a\.id\?\?''/);
+  assert.match(js, /function normalizeClinicalRecord\(/);
+  assert.match(js, /function clinicalDocumentHtml\(/);
+  assert.match(js, /escapeHTML\(p\.nome/);
+  assert.match(js, /escapeHTML\(i\.medicamento/);
+  assert.match(js, /rodape_documento:/);
+  assert.match(js, /patientClinical\.error/);
+  assert.match(js, /Anamnese[\s\S]*Receituários/);
+  assert.match(js, /patientProfileRequestToken=0/);
+  assert.match(js, /requestToken!==patientProfileRequestToken/);
+  assert.match(js, /function confirmDiscardClinicalEditors\(/);
+  assert.match(apiSource, /function clinical_audit\([\s\S]*INSERT INTO auditoria/);
+  assert.match(apiSource, /if\(\$status!=='finalizado'\)/, 'A API não deve permitir imprimir um documento já substituído por retificação.');
+  const historyStart = js.indexOf('function clinicalStatus(');
+  const historyEnd = js.indexOf('function clinicalMarkup(', historyStart);
+  const historyContext = {
+    patientClinical: { anamneses: [{ id: 11, status: 'retificada', criadoEm: '2026-12-01', conteudo: { queixa_principal: 'Versão superada' } }], receituarios: [] },
+    escapeHTML: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+  };
+  assert(historyStart >= 0 && historyEnd > historyStart, 'O histórico clínico deve permanecer isolável para teste.');
+  vm.runInNewContext(js.slice(historyStart, historyEnd), historyContext);
+  const superseded = historyContext.clinicalHistory('anamnese');
+  assert.match(superseded, /Retificado/);
+  assert.doesNotMatch(superseded, /Imprimir \/ salvar PDF/);
+  historyContext.patientClinical.anamneses.push({ id: 12, status: 'finalizado', criadoEm: '2026-12-02', conteudo: { queixa_principal: 'Documento vigente' } });
+  assert.match(historyContext.clinicalHistory('anamnese'), /Imprimir \/ salvar PDF/);
+  console.log('Anamnese, receituários, endpoint contracts e escaping básico: OK');
+}
+testClinicalFrontendContract();

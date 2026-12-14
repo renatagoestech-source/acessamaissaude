@@ -17,7 +17,7 @@ try {
     if ($isProfessionalAction) refresh_professional_session_cookie();
     // Escritas profissionais e administrativas exigem CSRF; endpoints públicos/webhook são excepções explícitas.
     $patientWriteActions = ['professional_add_patient_event', 'professional_patient_upload_document'];
-    $professionalWriteActions = array_merge($patientWriteActions, ['professional_open_platform_ticket', 'professional_central_announcement_read']);
+    $professionalWriteActions = array_merge($patientWriteActions, ['professional_clinical_save','professional_clinical_finalize','professional_clinical_cancel_prescription','professional_clinical_printed','professional_open_platform_ticket', 'professional_central_announcement_read']);
     $requiresCsrf = $_SERVER['REQUEST_METHOD'] === 'POST' && $action !== 'asaas_webhook' && $action !== 'public_waitlist_offer' && (!str_starts_with((string)$action, 'professional_') || in_array($action, $professionalWriteActions, true));
     if ($requiresCsrf) require_csrf();
     if (str_starts_with($action, 'central_') || in_array($action, ['professional_open_platform_ticket', 'professional_platform_tickets', 'professional_central_announcements', 'professional_central_announcement_read'], true)) {
@@ -41,6 +41,11 @@ try {
         case 'professional_login': professional_login($pdo, body_json()); break;
         case 'professional_logout': professional_logout($pdo);
         case 'professional_me': professional_me($pdo); break;
+        case 'professional_clinical_records': professional_clinical_records($pdo); break;
+        case 'professional_clinical_save': professional_clinical_save($pdo, body_json()); break;
+        case 'professional_clinical_finalize': professional_clinical_finalize($pdo, body_json()); break;
+        case 'professional_clinical_cancel_prescription': professional_clinical_cancel_prescription($pdo, body_json()); break;
+        case 'professional_clinical_printed': professional_clinical_printed($pdo, body_json()); break;
         case 'professional_update_settings': professional_update_settings($pdo, body_json()); break;
         case 'professional_update_relationship_message': professional_update_relationship_message($pdo, body_json()); break;
         case 'professional_upload_logo': professional_upload_logo($pdo); break;
@@ -435,7 +440,7 @@ function ensure_professional_public_slug(PDO $pdo,array $professional): array {
 }
 function public_clinic(PDO $pdo,string $slug): never {
     if($slug==='')json_response(['success'=>false,'message'=>'Clínica não informada.'],422);
-    $q=$pdo->prepare("SELECT id,nome,slug,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,limite_diario AS limiteDiario,apresentacao,logo_arquivo AS logoArquivo,horario_funcionamento AS horarioFuncionamento,mensagem_pos_venda AS mensagemPosVenda,aviso_publico AS avisoPublico,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria,confirmacao_automatica AS confirmacaoAutomatica,cancelamento_ate_horas AS cancelamentoAteHoras,remarcacao_ate_horas AS remarcacaoAteHoras FROM profissionais WHERE slug=? AND status='ativo'");
+    $q=$pdo->prepare("SELECT id,nome,slug,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,limite_diario AS limiteDiario,apresentacao,logo_arquivo AS logoArquivo,horario_funcionamento AS horarioFuncionamento,mensagem_pos_venda AS mensagemPosVenda,aviso_publico AS avisoPublico,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria,rodape_documento AS rodapeDocumento,confirmacao_automatica AS confirmacaoAutomatica,cancelamento_ate_horas AS cancelamentoAteHoras,remarcacao_ate_horas AS remarcacaoAteHoras FROM profissionais WHERE slug=? AND status='ativo'");
     $q->execute([$slug]);$p=$q->fetch();if(!$p)json_response(['success'=>false,'message'=>'Clínica não encontrada.'],404);
     $types=$pdo->prepare('SELECT id,nome,duracao_minutos AS duracaoMinutos FROM tipos_atendimento_profissionais WHERE profissional_id=? AND ativo=1 ORDER BY nome');$types->execute([$p['id']]);$p['tiposAtendimento']=$types->fetchAll();
     json_response(['success'=>true,'clinic'=>$p]);
@@ -521,7 +526,7 @@ function professional_login(PDO $pdo, array $data): never {
     json_response(['success'=>true,'csrf_token'=>$_SESSION['_csrf_token'],'professional'=>['id'=>(int)$p['id'],'nome'=>$p['nome'],'email'=>$p['email'],'slug'=>$p['slug']??'']]);
 }
 function professional_me(PDO $pdo): never {
-    $s=require_professional();$q=$pdo->prepare('SELECT id,nome,email,slug,cnpj,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,limite_diario AS limiteDiario,apresentacao,logo_arquivo AS logoArquivo,horario_funcionamento AS horarioFuncionamento,mensagem_pos_venda AS mensagemPosVenda,aviso_publico AS avisoPublico,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria,confirmacao_automatica AS confirmacaoAutomatica,cancelamento_ate_horas AS cancelamentoAteHoras,remarcacao_ate_horas AS remarcacaoAteHoras,status FROM profissionais WHERE id=?');
+    $s=require_professional();$q=$pdo->prepare('SELECT id,nome,email,slug,cnpj,especialidade,registro_profissional AS registroProfissional,telefone,whatsapp,endereco,modalidade,valor_consulta AS valorConsulta,limite_diario AS limiteDiario,apresentacao,logo_arquivo AS logoArquivo,horario_funcionamento AS horarioFuncionamento,mensagem_pos_venda AS mensagemPosVenda,aviso_publico AS avisoPublico,cor_primaria AS corPrimaria,cor_secundaria AS corSecundaria,rodape_documento AS rodapeDocumento,confirmacao_automatica AS confirmacaoAutomatica,cancelamento_ate_horas AS cancelamentoAteHoras,remarcacao_ate_horas AS remarcacaoAteHoras,status FROM profissionais WHERE id=?');
     $q->execute([$s['id']]);$professional=$q->fetch();
     if(!is_array($professional))json_response(['success'=>false,'message'=>'Perfil profissional não encontrado.'],404);
     $professional=ensure_professional_public_slug($pdo,$professional);
@@ -532,13 +537,69 @@ function professional_update_settings(PDO $pdo,array $data): never {
     $s=require_professional(); $nome=required_string($data,'nome');
     if(!array_key_exists('logo_arquivo',$data)){ $keep=$pdo->prepare('SELECT logo_arquivo FROM profissionais WHERE id=?'); $keep->execute([$s['id']]); $data['logo_arquivo']=$keep->fetchColumn(); }
     $limite=max(1,(int)($data['limite_diario']??12));
+    $footer=trim((string)($data['rodape_documento']??'')); if((function_exists('mb_strlen')?mb_strlen($footer,'UTF-8'):strlen($footer))>1000) json_response(['success'=>false,'message'=>'O rodapé deve ter no máximo 1.000 caracteres.'],422);
     $fields=['cnpj','especialidade','registro_profissional','telefone','whatsapp','endereco','modalidade','apresentacao','logo_arquivo','horario_funcionamento','aviso_publico','mensagem_pos_venda','cor_primaria','cor_secundaria']; $v=[]; foreach($fields as $f)$v[]=trim((string)($data[$f]??''))?:null;
     $confirmacao=isset($data['confirmacao_automatica'])?filter_var($data['confirmacao_automatica'],FILTER_VALIDATE_BOOLEAN):true;
     $cancelar=max(0,min(720,(int)($data['cancelamento_ate_horas']??24)));
     $remarcar=max(0,min(720,(int)($data['remarcacao_ate_horas']??24)));
-    $q=$pdo->prepare('UPDATE profissionais SET nome=?,cnpj=?,especialidade=?,registro_profissional=?,telefone=?,whatsapp=?,endereco=?,modalidade=?,apresentacao=?,logo_arquivo=?,horario_funcionamento=?,aviso_publico=?,mensagem_pos_venda=?,cor_primaria=COALESCE(?,cor_primaria),cor_secundaria=COALESCE(?,cor_secundaria),valor_consulta=?,limite_diario=?,confirmacao_automatica=?,cancelamento_ate_horas=?,remarcacao_ate_horas=? WHERE id=?');
-    $q->execute([$nome,$v[0],$v[1],$v[2],$v[3],$v[4],$v[5],$v[6],$v[7],$v[8],$v[9],$v[10],$v[11],$v[12],$v[13],$data['valor_consulta']??null,$limite,$confirmacao,$cancelar,$remarcar,$s['id']]); professional_me($pdo);
+    $q=$pdo->prepare('UPDATE profissionais SET nome=?,cnpj=?,especialidade=?,registro_profissional=?,telefone=?,whatsapp=?,endereco=?,modalidade=?,apresentacao=?,logo_arquivo=?,horario_funcionamento=?,aviso_publico=?,mensagem_pos_venda=?,cor_primaria=COALESCE(?,cor_primaria),cor_secundaria=COALESCE(?,cor_secundaria),rodape_documento=?,valor_consulta=?,limite_diario=?,confirmacao_automatica=?,cancelamento_ate_horas=?,remarcacao_ate_horas=? WHERE id=?');
+    $q->execute([$nome,$v[0],$v[1],$v[2],$v[3],$v[4],$v[5],$v[6],$v[7],$v[8],$v[9],$v[10],$v[11],$v[12],$v[13],$footer?:null,$data['valor_consulta']??null,$limite,$confirmacao,$cancelar,$remarcar,$s['id']]); professional_me($pdo);
 }
+function clinical_table(string $tipo): string { if($tipo==='anamnese')return 'anamnese_profissionais'; if($tipo==='receituario')return 'receituarios_profissionais'; json_response(['success'=>false,'message'=>'Tipo clínico inválido.'],422); }
+function clinical_decode_row(array $r): array { $content=json_decode((string)$r['conteudo'],true);$brand=$r['marca_snapshot']===null?null:json_decode((string)$r['marca_snapshot'],true);return ['id'=>(int)$r['id'],'consultaId'=>$r['consulta_id'],'status'=>$r['status'],'conteudo'=>is_array($content)?$content:[],'marcaSnapshot'=>is_array($brand)?$brand:null,'retificaId'=>$r['retifica_id']===null?null:(int)$r['retifica_id'],'cancelamentoMotivo'=>$r['cancelamento_motivo']??null,'criadoEm'=>$r['criado_em'],'atualizadoEm'=>$r['atualizado_em'],'finalizadoEm'=>$r['finalizado_em']]; }
+function clinical_audit(PDO $pdo,int $professional,int $id,string $type,string $action): void {
+    $details=json_encode(['tipo'=>$type,'id'=>$id,'acao'=>$action],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+    if($details===false)throw new RuntimeException('Não foi possível serializar a auditoria clínica.');
+    $q=$pdo->prepare('INSERT INTO auditoria (admin_id,profissional_id,tipo_usuario,acao,entidade,entidade_id,detalhes,ip) VALUES (NULL,?,?,?,?,?,?,?)');
+    $q->execute([$professional,'profissional','clinical_'.$action,$type.'_profissionais',(string)$id,$details,$_SERVER['REMOTE_ADDR']??null]);
+}
+function professional_clinical_save(PDO $pdo,array $data): never {
+    $s=require_professional();$patient=(int)($data['patient_id']??0);$type=(string)($data['tipo']??'');$table=clinical_table($type);
+    if($patient<1||!isset($data['conteudo'])||!is_array($data['conteudo']))json_response(['success'=>false,'message'=>'Dados clínicos inválidos.'],422);
+    assert_prof_patient($pdo,(int)$s['id'],$patient);$consulta=trim((string)($data['consulta_id']??''))?:null;
+    if($consulta!==null&&strlen($consulta)>60)json_response(['success'=>false,'message'=>'Consulta inválida.'],422);clinical_check_consulta($pdo,(int)$s['id'],$patient,$consulta);
+    $content=clinical_normalize_content($type,$data['conteudo']);$json=json_encode($content,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+    if($json===false||strlen($json)>50000)json_response(['success'=>false,'message'=>'Conteúdo inválido ou excede 50 KB.'],422);
+    $retifica=isset($data['retifica_id'])?(int)$data['retifica_id']:null;
+    if($retifica!==null){$q=$pdo->prepare("SELECT id FROM {$table} WHERE id=? AND profissional_id=? AND paciente_id=? AND status IN ('finalizado','retificada')");$q->execute([$retifica,$s['id'],$patient]);if(!$q->fetchColumn())json_response(['success'=>false,'message'=>'Registro de retificação inválido.'],422);}
+    $id=(int)($data['id']??0);$pdo->beginTransaction();
+    try{
+        if($id){
+            $q=$pdo->prepare("SELECT status FROM {$table} WHERE id=? AND profissional_id=? AND paciente_id=?");$q->execute([$id,$s['id'],$patient]);$old=$q->fetch();
+            if(!$old)json_response(['success'=>false,'message'=>'Registro não encontrado.'],404);
+            if($old['status']!=='rascunho')json_response(['success'=>false,'message'=>'Registro finalizado não pode ser alterado; crie uma correção.'],409);
+            $q=$pdo->prepare("UPDATE {$table} SET consulta_id=?,conteudo=?,atualizado_em=CURRENT_TIMESTAMP WHERE id=? AND profissional_id=? AND paciente_id=? AND status='rascunho'");$q->execute([$consulta,$json,$id,$s['id'],$patient]);
+            if($q->rowCount()!==1){$check=$pdo->prepare("SELECT status FROM {$table} WHERE id=? AND profissional_id=? AND paciente_id=?");$check->execute([$id,$s['id'],$patient]);if($check->fetchColumn()!=='rascunho')json_response(['success'=>false,'message'=>'O rascunho mudou; recarregue antes de editar.'],409);}
+        }else{$q=$pdo->prepare("INSERT INTO {$table} (profissional_id,paciente_id,consulta_id,status,conteudo,retifica_id) VALUES (?,?,?,'rascunho',?,?)");$q->execute([$s['id'],$patient,$consulta,$json,$retifica]);$id=(int)$pdo->lastInsertId();}
+        clinical_audit($pdo,(int)$s['id'],$id,$type,'save');$pdo->commit();
+    }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
+    json_response(['success'=>true,'id'=>$id]);
+}
+function professional_clinical_finalize(PDO $pdo,array $data): never { $s=require_professional();$patient=(int)($data['patient_id']??0);$type=(string)($data['tipo']??'');$table=clinical_table($type);$id=(int)($data['id']??0);if(!$patient||!$id)json_response(['success'=>false,'message'=>'Registro não informado.'],422);assert_prof_patient($pdo,(int)$s['id'],$patient);$q=$pdo->prepare("SELECT status,conteudo,retifica_id FROM {$table} WHERE id=? AND profissional_id=? AND paciente_id=?");$q->execute([$id,$s['id'],$patient]);$r=$q->fetch();if(!$r)json_response(['success'=>false,'message'=>'Registro não encontrado.'],404);if($r['status']!=='rascunho')json_response(['success'=>false,'message'=>'Somente rascunhos podem ser finalizados.'],409);$content=json_decode((string)$r['conteudo'],true)?:[];if($type==='anamnese'){if(!clinical_nonempty($content['queixa_principal']??null)&&!clinical_nonempty($content['historia_atual']??null))json_response(['success'=>false,'message'=>'Preencha queixa principal ou história atual.'],422);}else{if(!clinical_has_prescription_item($content))json_response(['success'=>false,'message'=>'Inclua ao menos um item de prescrição preenchido.'],422);} $pdo->beginTransaction();try{$brand=json_encode(clinical_brand($pdo,(int)$s['id']),JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$q=$pdo->prepare("UPDATE {$table} SET status='finalizado',marca_snapshot=?,finalizado_em=CURRENT_TIMESTAMP,atualizado_em=CURRENT_TIMESTAMP WHERE id=? AND profissional_id=? AND paciente_id=? AND status='rascunho'");$q->execute([$brand,$id,$s['id'],$patient]);if($q->rowCount()!==1)throw new RuntimeException('Registro não finalizável.');if(!empty($r['retifica_id'])){$q=$pdo->prepare("UPDATE {$table} SET status='retificada',atualizado_em=CURRENT_TIMESTAMP WHERE id=? AND profissional_id=? AND paciente_id=? AND status='finalizado'");$q->execute([$r['retifica_id'],$s['id'],$patient]);}clinical_audit($pdo,(int)$s['id'],$id,$type,'finalize');$pdo->commit();}catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}json_response(['success'=>true,'id'=>$id]); }
+function clinical_nonempty(mixed $v): bool { if(is_array($v))foreach($v as $x)if(clinical_nonempty($x))return true;return is_scalar($v)&&trim((string)$v)!==''; }
+function clinical_has_prescription_item(array $content): bool {
+    $items=$content['itens']??$content['items']??null;if(!is_array($items))return false;
+    foreach($items as $item)if(is_array($item)&&clinical_nonempty($item['medicamento']??null))return true;
+    return false;
+}
+function professional_clinical_cancel_prescription(PDO $pdo,array $data): never {
+    $s=require_professional();$patient=(int)($data['patient_id']??0);$id=(int)($data['id']??0);$reason=trim((string)($data['motivo']??''));
+    if(!$patient||!$id||$reason===''||strlen($reason)>1000)json_response(['success'=>false,'message'=>'Informe motivo (máximo 1.000 caracteres) e receita.'],422);assert_prof_patient($pdo,(int)$s['id'],$patient);
+    $pdo->beginTransaction();
+    try{$q=$pdo->prepare("UPDATE receituarios_profissionais SET status='cancelado',cancelamento_motivo=?,atualizado_em=CURRENT_TIMESTAMP WHERE id=? AND profissional_id=? AND paciente_id=? AND status='finalizado'");$q->execute([$reason,$id,$s['id'],$patient]);
+        if(!$q->rowCount()){$pdo->rollBack();$q=$pdo->prepare('SELECT status FROM receituarios_profissionais WHERE id=? AND profissional_id=? AND paciente_id=?');$q->execute([$id,$s['id'],$patient]);$status=$q->fetchColumn();if($status===false)json_response(['success'=>false,'message'=>'Receita não encontrada.'],404);json_response(['success'=>false,'message'=>'Somente receita finalizada pode ser cancelada.'],409);}
+        clinical_audit($pdo,(int)$s['id'],$id,'receituario','cancel');$pdo->commit();
+    }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
+    json_response(['success'=>true,'id'=>$id]);
+}
+function professional_clinical_printed(PDO $pdo,array $data): never {
+    $s=require_professional();$patient=(int)($data['patient_id']??0);$id=(int)($data['id']??0);$type=(string)($data['tipo']??'');$table=clinical_table($type);
+    if(!$patient||!$id)json_response(['success'=>false,'message'=>'Registro não informado.'],422);assert_prof_patient($pdo,(int)$s['id'],$patient);
+    $q=$pdo->prepare("SELECT status FROM {$table} WHERE id=? AND profissional_id=? AND paciente_id=?");$q->execute([$id,$s['id'],$patient]);$status=$q->fetchColumn();
+    if($status===false)json_response(['success'=>false,'message'=>'Registro não encontrado.'],404);if($status!=='finalizado')json_response(['success'=>false,'message'=>'Somente documentos finalizados e não substituídos podem ser impressos.'],409);
+    clinical_audit($pdo,(int)$s['id'],$id,$type,'printed');json_response(['success'=>true]);
+}
+
 function professional_update_relationship_message(PDO $pdo,array $data): never {
     $s=require_professional(); $message=trim((string)($data['mensagem_pos_venda']??''));
     if($message==='') json_response(['success'=>false,'message'=>'Informe uma mensagem de pós-atendimento.'],422);
