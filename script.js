@@ -1601,6 +1601,10 @@ async function abrirPainelAdmin(){
     $("adminDashboardTab")?.classList.toggle('hidden',adminSession.tipo!=='secretaria');
     $("adminSecretariaAccountsTab")?.classList.toggle('hidden',adminSession.tipo!=='desenvolvedor');
     $("adminArchiveButton")?.classList.toggle('hidden',!globalRole);
+    document.querySelectorAll("#adminModal .admin-nav-group").forEach(group => {
+        const hasVisibleAction = Array.from(group.querySelectorAll("button")).some(button => !button.classList.contains("hidden"));
+        group.classList.toggle("hidden", !hasVisibleAction);
+    });
     $("adminAddEmployeeButton")?.classList.toggle("hidden", !canManageUBSEmployees());
     $("employeesReadOnlyNotice")?.classList.toggle("hidden", canManageUBSEmployees());
     $("adminTitulo").textContent=adminSession.tipo==='desenvolvedor'?'Painel do Desenvolvedor':adminSession.tipo==='secretaria'?'Painel da Secretaria de Saúde':'Painel '+(getUBS(adminSession.ubsId)?.nome||'UBS');
@@ -1609,9 +1613,32 @@ async function abrirPainelAdmin(){
     const id=globalRole?firstActive:adminSession.ubsId;
     if(id){$("adminUBSSelect").value=id;await carregarDadosAdmin(id);}
     if(adminSession.tipo==='secretaria'){await carregarPainelSecretaria();abrirAbaAdmin('secretaria');}
-    else{abrirAbaAdmin('dados');if(adminSession.tipo==='desenvolvedor')await carregarContasSecretaria();}
+    else if(adminSession.tipo==='desenvolvedor'){abrirAbaAdmin('inicio');void carregarDashboardAdmin();}
+    else{abrirAbaAdmin('dados');}
     atualizarBotaoArquivarUBS();
 }
+async function carregarDashboardAdmin(){
+    if(adminSession?.tipo!=="desenvolvedor")return;
+    const updated=$("adminDashboardUpdated");
+    const ubsMetric=$("adminMetricUbs");
+    if(updated)updated.textContent="Atualizando resumo…";
+    if(ubsMetric)ubsMetric.textContent="…";
+    try{
+        const selected=$("adminUBSSelect")?.value||"";
+        const d=await api("admin_list_ubs");
+        ubsList=d.ubs||[];
+        preencherSelectAdmin();
+        if(selected&&ubsList.some(u=>String(u.id)===String(selected)))$("adminUBSSelect").value=selected;
+        const active=ubsList.filter(u=>u.ativa===true||u.ativa===1||["1","t","true"].includes(String(u.ativa).toLowerCase())).length;
+        if(ubsMetric)ubsMetric.textContent=String(active);
+    }catch(e){
+        if(ubsMetric)ubsMetric.textContent="—";
+        if(updated)updated.textContent="Não foi possível atualizar o resumo público.";
+    }
+    await carregarContasSecretaria();
+    if(updated)updated.textContent="Resumo atualizado às "+new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit"}).format(new Date());
+}
+
 function abrirTrocaSenhaAdmin(){if(adminSession?.tipo!=="desenvolvedor"){toast("Somente o desenvolvedor pode alterar esta senha.");return;}["adminCurrentPassword","adminNewPassword","adminConfirmPassword"].forEach(id=>$(id).value="");$("adminChangePasswordModal").classList.remove("hidden");$("adminCurrentPassword").focus();}
 function fecharTrocaSenhaAdmin(){$("adminChangePasswordModal").classList.add("hidden");["adminCurrentPassword","adminNewPassword","adminConfirmPassword"].forEach(id=>$(id).value="");}
 async function alterarSenhaDesenvolvedor(){const atual=$("adminCurrentPassword").value,nova=$("adminNewPassword").value,confirmacao=$("adminConfirmPassword").value;if(!atual||!nova||!confirmacao){toast("Preencha todos os campos.");return;}if(nova.length<12){toast("A nova senha precisa ter pelo menos 12 caracteres.");return;}if(nova!==confirmacao){toast("A confirmação da nova senha não corresponde.");return;}const button=$("adminChangePasswordSubmit");button.disabled=true;try{const data=await api("admin_change_password",{method:"POST",body:{senha_atual:atual,nova_senha:nova}});fecharTrocaSenhaAdmin();toast(data.message||"Senha alterada com sucesso.");}catch(error){toast(error.message);}finally{button.disabled=false;}}
@@ -1662,29 +1689,27 @@ async function trocarUBSAdmin(){
     if(adminSession?.tipo!=='secretaria')abrirAbaAdmin('dados');
 }
 function abrirAbaAdmin(aba) {
-
-    $("adminDados")
-        .classList.add("hidden");
-
-    $("adminFuncionarios")
-        .classList.add("hidden");
-
-    $("adminConsultas")
-        .classList.add("hidden");
-    if($("adminWaitlist")) $("adminWaitlist").classList.add("hidden");
-
-    $("adminSuporte")
-        .classList.add("hidden");
-
-    $("adminConfig")
-        .classList.add("hidden");
-    $("adminClinicas")?.classList.add("hidden");
-
-    $("adminAuditoria")
-        .classList.add("hidden");
-    $("adminExames")?.classList.add("hidden");
-    $("adminSecretariaDashboard")?.classList.add("hidden");
-    $("adminSecretariaAccounts")?.classList.add("hidden");
+    // A navegação é fonte única de verdade: fecha todos os painéis antes de abrir um.
+    document.querySelectorAll("#adminModal .admin-tab").forEach(panel => panel.classList.add("hidden"));
+    document.querySelectorAll("#adminModal [data-admin-tab]").forEach(button => {
+        const selected = button.dataset.adminTab === aba;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-current", selected ? "page" : "false");
+    });
+    const unitScopedTabs = new Set(["dados", "funcionarios", "consultas", "waitlist", "exames"]);
+    const publicTabs = new Set(["secretaria", "secretaria-accounts", "dados", "funcionarios", "consultas", "waitlist", "exames", "config"]);
+    const privateTabs = new Set(["clinicas"]);
+    const systemTabs = new Set(["suporte", "auditoria"]);
+    const isHome = aba === "inicio" && adminSession?.tipo === "desenvolvedor";
+    const canSelectUnit = $("seletorDesenvolvedor") && !$('seletorDesenvolvedor').classList.contains("hidden");
+    $("adminDashboardHome")?.classList.toggle("hidden", !isHome);
+    $("adminNavigation")?.classList.toggle("hidden", isHome);
+    $("adminHomeButton")?.classList.toggle("hidden", adminSession?.tipo !== "desenvolvedor" || isHome);
+    const groupHasAction = selector => { const group = $(selector); return !!group && Array.from(group.querySelectorAll("button")).some(button => !button.classList.contains("hidden")); };
+    $("adminNavPublic")?.classList.toggle("hidden", !publicTabs.has(aba) || !groupHasAction("adminNavPublic"));
+    $("adminNavPrivate")?.classList.toggle("hidden", !privateTabs.has(aba) || !groupHasAction("adminNavPrivate"));
+    $("adminNavSystem")?.classList.toggle("hidden", !systemTabs.has(aba) || !groupHasAction("adminNavSystem"));
+    $("adminPublicContext")?.classList.toggle("hidden", !unitScopedTabs.has(aba) || !canSelectUnit);
 
     if (aba === "waitlist" && $("adminWaitlist")) { $("adminWaitlist").classList.remove("hidden"); carregarListaEsperaUBS(); }
     if (aba === "secretaria" && adminSession?.tipo === "secretaria") { $("adminSecretariaDashboard").classList.remove("hidden"); carregarPainelSecretaria(); }
@@ -1796,7 +1821,7 @@ function cancelarFormIndicadorSecretaria(){$("secIndicatorForm")?.classList.add(
 function editarIndicadorSecretaria(id){const i=(window.secretariaIndicators||[]).find(x=>Number(x.id)===Number(id));if(!i)return;abrirFormIndicadorSecretaria();$("secIndicatorId").value=i.id;$("secIndicatorType").value=i.tipo;$("secIndicatorName").value=i.nome;$("secIndicatorUBS").value=i.ubsId;$("secIndicatorGoal").value=i.meta;$("secIndicatorDone").value=i.realizado;$("secIndicatorStart").value=i.periodoInicio||'';$("secIndicatorEnd").value=i.periodoFim||'';$("secIndicatorForm").scrollIntoView({behavior:'smooth',block:'center'});}
 async function salvarIndicadorSecretaria(){const body={id:Number($("secIndicatorId").value)||undefined,ubs_id:$("secIndicatorUBS").value,tipo:$("secIndicatorType").value,nome:$("secIndicatorName").value.trim(),meta:Number($("secIndicatorGoal").value),realizado:Number($("secIndicatorDone").value||0),periodo_inicio:$("secIndicatorStart").value,periodo_fim:$("secIndicatorEnd").value};try{await api('admin_save_health_indicator',{method:'POST',body});cancelarFormIndicadorSecretaria();toast('Meta salva.');await carregarPainelSecretaria();}catch(e){toast(e.message);}}
 async function removerIndicadorSecretaria(id){if(!confirm('Remover este indicador?'))return;try{await api('admin_delete_health_indicator',{method:'POST',body:{id}});toast('Indicador removido.');await carregarPainelSecretaria();}catch(e){toast(e.message);}}
-async function carregarContasSecretaria(){if(adminSession?.tipo!=='desenvolvedor')return;const box=$("listaContasSecretaria");if(!box)return;try{const d=await api('admin_secretaria_accounts');const rows=d.accounts||[];box.innerHTML=rows.length?rows.map(a=>`<article class="employee"><div class="employee-info"><strong>${escapeHTML(a.usuario)}</strong><span>${escapeHTML(a.cidade||'Localização pendente')} / ${escapeHTML(String(a.estado||'').trim())} • Secretaria • criada ${escapeHTML(a.criadoEm||'')}</span></div><button type="button" class="btn danger" onclick="removerContaSecretaria(${Number(a.id)})">Remover acesso</button></article>`).join(''):'<div class="info-box">Nenhuma conta de Secretaria cadastrada.</div>';}catch(e){box.innerHTML=`<div class="info-box">${escapeHTML(e.message)}</div>`;}}
+async function carregarContasSecretaria(){if(adminSession?.tipo!=='desenvolvedor')return;const box=$("listaContasSecretaria");if(!box)return;try{const d=await api('admin_secretaria_accounts');const rows=d.accounts||[];const metric=$("adminMetricSecretaria");if(metric)metric.textContent=String(rows.length);box.innerHTML=rows.length?rows.map(a=>`<article class="employee"><div class="employee-info"><strong>${escapeHTML(a.usuario)}</strong><span>${escapeHTML(a.cidade||'Localização pendente')} / ${escapeHTML(String(a.estado||'').trim())} • Secretaria • criada ${escapeHTML(a.criadoEm||'')}</span></div><button type="button" class="btn danger" onclick="removerContaSecretaria(${Number(a.id)})">Remover acesso</button></article>`).join(''):'<div class="info-box">Nenhuma conta de Secretaria cadastrada.</div>';}catch(e){const metric=$("adminMetricSecretaria");if(metric)metric.textContent="—";box.innerHTML=`<div class="info-box">${escapeHTML(e.message)}</div>`;}}
 async function criarContaSecretaria(){const body={usuario:$("secAdminUsuario").value.trim(),senha:$("secAdminSenha").value,cidade:$("secAdminCidade").value.trim(),estado:$("secAdminEstado").value.trim().toUpperCase()};try{const d=await api('admin_create_secretaria',{method:'POST',body});$("secAdminUsuario").value='';$("secAdminSenha").value='';$("secAdminCidade").value='';$("secAdminEstado").value='';$("secAdminCidadeOptions").innerHTML='';toast(d.message);await carregarContasSecretaria();}catch(e){toast(e.message);}}
 async function removerContaSecretaria(id){if(!confirm('Remover o acesso desta conta da Secretaria?'))return;try{await api('admin_delete_secretaria',{method:'POST',body:{id}});toast('Acesso removido.');await carregarContasSecretaria();}catch(e){toast(e.message);}}
 function atualizarBotaoArquivarUBS(){const b=$("adminArchiveButton"),unit=UBSAdminAtual();if(!b)return;if(!adminSession||!['desenvolvedor','secretaria'].includes(adminSession.tipo)||!unit){b.classList.add('hidden');return;}b.classList.remove('hidden');b.textContent=unit.ativa===false?'Reativar UBS':'Desativar e arquivar UBS';b.classList.toggle('secondary',unit.ativa===false);b.classList.toggle('danger',unit.ativa!==false);}
