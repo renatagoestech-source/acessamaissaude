@@ -411,7 +411,7 @@ function professional_register(PDO $pdo, array $data): never {
         $q->execute([$nome,$email,$slug,password_hash($senha,PASSWORD_DEFAULT),trim((string)($data['especialidade']??''))?:null,trim((string)($data['registro_profissional']??''))?:null,trim((string)($data['telefone']??''))?:null]);
         $id=(int)$pdo->lastInsertId();
         $q=$pdo->prepare('SELECT id,nome,email,slug,auth_version FROM profissionais WHERE id=?'); $q->execute([$id]); $p=$q->fetch();
-        auth_clear_attempts($pdo,$key); session_regenerate_id(true); rotate_csrf_token();
+        auth_clear_attempts($pdo,$key); unset($_SESSION['admin'],$_SESSION['central_mfa_verified'],$_SESSION['central_mfa_admin_id'],$_SESSION['central_access_audited']); session_regenerate_id(true); rotate_csrf_token();
         $_SESSION['_auth_created_at']=time(); $_SESSION['_last_activity']=time();
         $_SESSION['professional']=['id'=>(int)$p['id'],'email'=>$p['email'],'nome'=>$p['nome'],'slug'=>$p['slug'],'auth_version'=>(int)$p['auth_version']];
         audit_professional_event($pdo,$id,'cadastro_profissional','profissionais',(string)$id,['email_hash'=>hash('sha256',$email)]);
@@ -514,7 +514,7 @@ function professional_login(PDO $pdo, array $data): never {
     if($p['status']!=='ativo') json_response(['success'=>false,'message'=>'Esta conta está suspensa. Entre em contato com o administrador.'],403);
     $p=ensure_professional_public_slug($pdo,$p);
     $pdo->prepare('UPDATE profissionais SET ultimo_acesso_em=CURRENT_TIMESTAMP WHERE id=?')->execute([$p['id']]);
-    auth_clear_attempts($pdo,$key); session_regenerate_id(true); rotate_csrf_token();
+    auth_clear_attempts($pdo,$key); unset($_SESSION['admin'],$_SESSION['central_mfa_verified'],$_SESSION['central_mfa_admin_id'],$_SESSION['central_access_audited']); session_regenerate_id(true); rotate_csrf_token();
     $_SESSION['_auth_created_at']=time(); $_SESSION['_last_activity']=time();
     $_SESSION['professional']=['id'=>(int)$p['id'],'email'=>$p['email'],'nome'=>$p['nome'],'slug'=>$p['slug']??'','auth_version'=>(int)$p['auth_version']];
     audit_professional_event($pdo,(int)$p['id'],'login_profissional','profissionais',(string)$p['id']);
@@ -1065,7 +1065,23 @@ function get_app_config(PDO $pdo): never
 {
     json_response(['success'=>true,'config'=>read_app_config($pdo)]);
 }
-function update_app_config(PDO $pdo, array $data): never { $session=require_admin();if($session['tipo']!=='desenvolvedor')json_response(['success'=>false,'message'=>'Somente o desenvolvedor pode alterar o modo do sistema.'],403);$modo=required_string($data,'modo');if(!in_array($modo,['ubs','profissional'],true))json_response(['success'=>false,'message'=>'Modo inválido.'],422);$nome=required_string($data,'nome_exibicao');$campos=['especialidade','registro_profissional','telefone','whatsapp','endereco','modalidade','apresentacao','logo_arquivo','cor_primaria','cor_secundaria'];$vals=[];foreach($campos as $campo)$vals[]=trim((string)($data[$campo]??''))?:null;$valor=$data['valor_consulta']??null;$q=$pdo->prepare('UPDATE configuracao_app SET modo=?,nome_exibicao=?,especialidade=?,registro_profissional=?,telefone=?,whatsapp=?,endereco=?,modalidade=?,valor_consulta=?,apresentacao=?,logo_arquivo=?,cor_primaria=COALESCE(?,cor_primaria),cor_secundaria=COALESCE(?,cor_secundaria) WHERE id=1');$q->execute([$modo,$nome,$vals[0],$vals[1],$vals[2],$vals[3],$vals[4],$vals[5],$valor!==''?$valor:null,$vals[6],$vals[7],$vals[8],$vals[9]]);audit_event($pdo,'configuracao_modo_atualizada','configuracao_app','1',['modo'=>$modo]);get_app_config($pdo);}
+function update_app_config(PDO $pdo, array $data): never
+{
+    $session = require_admin();
+    if ($session['tipo'] !== 'desenvolvedor') {
+        json_response(['success' => false, 'message' => 'Somente o desenvolvedor pode personalizar o portal público UBS.'], 403);
+    }
+    $nome = required_string($data, 'nome_exibicao');
+    $telefone = trim((string)($data['telefone'] ?? '')) ?: null;
+    $endereco = trim((string)($data['endereco'] ?? '')) ?: null;
+    $apresentacao = trim((string)($data['apresentacao'] ?? '')) ?: null;
+    $corPrimaria = trim((string)($data['cor_primaria'] ?? '')) ?: null;
+    $corSecundaria = trim((string)($data['cor_secundaria'] ?? '')) ?: null;
+    $q = $pdo->prepare('UPDATE configuracao_app SET nome_exibicao=?,telefone=?,endereco=?,apresentacao=?,cor_primaria=COALESCE(?,cor_primaria),cor_secundaria=COALESCE(?,cor_secundaria) WHERE id=1');
+    $q->execute([$nome,$telefone,$endereco,$apresentacao,$corPrimaria,$corSecundaria]);
+    audit_event($pdo, 'configuracao_portal_ubs_atualizada', 'configuracao_app', '1', []);
+    get_app_config($pdo);
+}
 
 function save_patient(PDO $pdo, array $data): never
 {
@@ -1908,6 +1924,7 @@ function login_admin(PDO $pdo, array $data): never
     }
 
     auth_clear_attempts($pdo,$attemptKey);
+    unset($_SESSION['professional']);
     session_regenerate_id(true);
     rotate_csrf_token();
     $_SESSION['_auth_created_at']=time(); $_SESSION['_last_activity']=time();

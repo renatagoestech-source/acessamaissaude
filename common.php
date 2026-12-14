@@ -311,10 +311,10 @@ function require_admin(): array
 {
     $session = admin_session();
 
-    if (!$session) {
+    if (!$session || !empty($_SESSION['professional'])) {
         json_response([
             'success' => false,
-            'message' => 'Sessão administrativa expirada. Faça login novamente.'
+            'message' => 'Sessão administrativa expirada ou contexto de acesso inválido. Faça login novamente.'
         ], 401);
     }
 
@@ -337,8 +337,8 @@ function professional_session_matches_account(?array $session, ?array $account):
 function require_professional(): array
 {
     $session = professional_session();
-    if (!$session) {
-        json_response(['success' => false, 'message' => 'Sessão profissional expirada. Faça login novamente.'], 401);
+    if (!$session || !empty($_SESSION['admin'])) {
+        json_response(['success' => false, 'message' => 'Sessão profissional expirada ou contexto de acesso inválido. Faça login novamente.'], 401);
     }
     return $session;
 }

@@ -557,3 +557,12 @@ body:has(#portalChooserSection:not(.hidden)) .site-footer p { color: rgba(255,25
 .clinic-dashboard-customizer-panel .clinic-dashboard-preferences{position:static;right:auto;top:auto;display:grid;width:auto;max-height:none;overflow:visible;grid-template-columns:1fr 1fr;gap:7px;padding:4px 0 12px;border:0;box-shadow:none}
 .clinic-dashboard-customizer-panel>button{position:static;top:auto;right:auto;width:auto;border:0;box-shadow:none}
 .legend-canceled{background:#f0c6c9}
+
+/* Separação visual explícita entre produtos e atalhos institucionais. */
+.portal-separation-notice{margin:0 0 18px;border-left:4px solid #0b9f9f}.institutional-admin-entry{min-height:320px}.institutional-admin-route .sidebar{display:none}.institutional-admin-route .content-area{margin-left:0}.portal-choice-ubs{border-color:#c7e6e3}.portal-choice-clinic{border-color:#d9ccef}
+@media(max-width:800px){.app-shell.professional-mode .sidebar{position:sticky;top:0;max-height:32vh;overflow-y:auto;padding:8px 10px;box-shadow:0 5px 16px rgba(2,63,66,.18)}}
+
+#profDashboard .clinic-indicator[data-dashboard-widget="metric-attended"]{background:linear-gradient(145deg,#fff,#f2f8ff);border-color:#d7e8f6}#profDashboard .clinic-indicator[data-dashboard-widget="metric-canceled"],#profDashboard .clinic-indicator[data-dashboard-widget="metric-no-show"]{background:linear-gradient(145deg,#fff,#fff8f6);border-color:#f1dfd8}#profDashboard .clinic-indicator[data-dashboard-widget="metric-waitlist"]{background:linear-gradient(145deg,#fff,#f4fbf7);border-color:#d8eee1}#profDashboard .clinic-indicator[data-dashboard-widget="metric-pending"]{background:linear-gradient(145deg,#fff,#fffaf0);border-color:#eee3c8}
+/* Dois acessos públicos; o acesso administrativo permanece no cabeçalho. */
+body:has(#portalChooserSection:not(.hidden)) .portal-choice-grid{grid-template-columns:repeat(2,minmax(0,1fr));max-width:760px;gap:18px;margin:34px auto 0}
+@media(max-width:800px){body:has(#portalChooserSection:not(.hidden)) .portal-choice-grid{grid-template-columns:1fr}}

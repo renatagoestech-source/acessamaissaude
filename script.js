@@ -127,7 +127,12 @@ document.addEventListener("DOMContentLoaded", async function () {
         preencherDadosPaciente(pacienteSalvo);
         atualizarDashboard();
         mostrarApenas("dashboardSection");
+    } else if (databaseReady && portal === "ubs-admin") {
+        definirModoUsuario(false);
+        document.body.classList.add("institutional-admin-route");
+        mostrarApenas("institutionalAdminRouteSection");
     } else if (databaseReady && portal === "ubs") {
+        document.body.classList.remove("institutional-admin-route");
         definirModoUsuario(false);
         document.body.classList.remove("clinic-login-route");
         mostrarApenas("cadastro");
@@ -438,7 +443,7 @@ function atualizarVisibilidadeAcessoAdministrativo(forceHome = false) {
 }
 
 function mostrarApenas(id) {
-    const secoes = ["cadastro","appLoadingSection","databaseSetupSection","perfilSection","dashboardSection","ubsSection","ubsDetalhes","especialidadeSection","agendaSection","confirmacaoSection","meusAgendamentos","examesSection","avisosSection","ajudaSection","professionalSection","portalChooserSection","publicClinicSection","publicWaitlistOfferSection"];
+    const secoes = ["cadastro","appLoadingSection","institutionalAdminRouteSection","databaseSetupSection","perfilSection","dashboardSection","ubsSection","ubsDetalhes","especialidadeSection","agendaSection","confirmacaoSection","meusAgendamentos","examesSection","avisosSection","ajudaSection","professionalSection","portalChooserSection","publicClinicSection","publicWaitlistOfferSection"];
     secoes.forEach(function(secao){ const elemento=$(secao); if(elemento) elemento.classList.add("hidden"); });
     const alvo=$(id); if(alvo) alvo.classList.remove("hidden");
     atualizarVisibilidadeAcessoAdministrativo();
@@ -1592,6 +1597,7 @@ async function abrirPainelAdmin(){
     $("adminChangePasswordButton")?.classList.toggle('hidden',adminSession.tipo!=='desenvolvedor');
     $("adminAuditoriaTab").classList.toggle('hidden',adminSession.tipo!=='desenvolvedor');
     $("adminConfigTab").classList.toggle('hidden',adminSession.tipo!=='desenvolvedor');
+    $("adminClinicTab")?.classList.toggle('hidden',adminSession.tipo!=='desenvolvedor');
     $("adminDashboardTab")?.classList.toggle('hidden',adminSession.tipo!=='secretaria');
     $("adminSecretariaAccountsTab")?.classList.toggle('hidden',adminSession.tipo!=='desenvolvedor');
     $("adminArchiveButton")?.classList.toggle('hidden',!globalRole);
@@ -1672,6 +1678,7 @@ function abrirAbaAdmin(aba) {
 
     $("adminConfig")
         .classList.add("hidden");
+    $("adminClinicas")?.classList.add("hidden");
 
     $("adminAuditoria")
         .classList.add("hidden");
@@ -1693,6 +1700,10 @@ function abrirAbaAdmin(aba) {
     if (aba === "config" && adminSession?.tipo === "desenvolvedor") {
         $("adminConfig").classList.remove("hidden");
         carregarConfiguracaoAdmin();
+    }
+
+    if (aba === "clinicas" && adminSession?.tipo === "desenvolvedor") {
+        $("adminClinicas")?.classList.remove("hidden");
         carregarPagamentosProfissionais();
     }
 
@@ -2789,7 +2800,7 @@ function aplicarConfiguracaoApp(){
     });
 }
 async function carregarConfiguracaoAdmin(){try{const d=await api('get_app_config');const c=d.config||{};['modo','nomeExibicao','especialidade','registroProfissional','telefone','whatsapp','endereco','modalidade','valorConsulta','apresentacao','corPrimaria','corSecundaria'].forEach(k=>{const id={'nomeExibicao':'appNomeExibicao','registroProfissional':'appRegistro','valorConsulta':'appValor','corPrimaria':'appCorPrimaria','corSecundaria':'appCorSecundaria','modo':'appModo','especialidade':'appEspecialidade','telefone':'appTelefone','whatsapp':'appWhatsapp','endereco':'appEndereco','modalidade':'appModalidade','apresentacao':'appApresentacao'}[k];if(id&&$(id))$(id).value=c[k]??'';});}catch(e){toast(e.message);}}
-async function salvarConfiguracaoApp(){const body={modo:$("appModo").value,nome_exibicao:$("appNomeExibicao").value.trim(),especialidade:$("appEspecialidade").value.trim(),registro_profissional:$("appRegistro").value.trim(),telefone:$("appTelefone").value.trim(),whatsapp:$("appWhatsapp").value.trim(),endereco:$("appEndereco").value.trim(),modalidade:$("appModalidade").value.trim(),valor_consulta:$("appValor").value,apresentacao:$("appApresentacao").value.trim(),cor_primaria:$("appCorPrimaria").value,cor_secundaria:$("appCorSecundaria").value};if(!body.nome_exibicao){toast('Informe o nome que será exibido.');return;}try{const d=await api('update_app_config',{method:'POST',body});appConfig=d.config||body;aplicarConfiguracaoApp();toast('Modo e personalização salvos.');}catch(e){toast(e.message);}}
+async function salvarConfiguracaoApp(){const body={nome_exibicao:$("appNomeExibicao").value.trim(),telefone:$("appTelefone").value.trim(),endereco:$("appEndereco").value.trim(),apresentacao:$("appApresentacao").value.trim(),cor_primaria:$("appCorPrimaria").value,cor_secundaria:$("appCorSecundaria").value};if(!body.nome_exibicao){toast('Informe o nome público da rede UBS.');return;}try{const d=await api('update_app_config',{method:'POST',body});appConfig=d.config||body;aplicarConfiguracaoApp();toast('Personalização do portal UBS salva.');}catch(e){toast(e.message);}}
 async function carregarPagamentosProfissionais(){const box=$("listaPagamentosProfissionais");if(!box||adminSession?.tipo!=="desenvolvedor")return;try{const d=await api('admin_professional_payments');box.innerHTML=(d.payments||[]).length?d.payments.map(p=>`<article class="admin-appointment"><strong>${escapeHTML(p.profissional)} — ${escapeHTML(p.plano||'Plano')}</strong><p>R$ ${Number(p.valor).toFixed(2).replace('.',',')} • ${escapeHTML(p.status)} • ${escapeHTML(p.metodo||'')}</p>${p.status==='pendente'?`<button class="btn primary" onclick="aprovarPagamentoProfissional(${Number(p.id)})">Aprovar pagamento</button>`:''}</article>`).join(''):'<div class="info-box">Nenhum pagamento encontrado.</div>';}catch(e){box.innerHTML='<div class="info-box">'+escapeHTML(e.message)+'</div>';}}
 async function aprovarPagamentoProfissional(id){try{await api('admin_update_professional_payment',{method:'POST',body:{id,status:'aprovado'}});toast('Pagamento aprovado e assinatura ativada.');carregarPagamentosProfissionais();}catch(e){toast(e.message);}}
 

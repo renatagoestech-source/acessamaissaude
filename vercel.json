@@ -16,6 +16,10 @@
       "dest": "/api/index.php?pagina=conheca"
     },
     {
+      "src": "/ubs-admin/?$",
+      "dest": "/api/index.php?portal=ubs-admin"
+    },
+    {
       "src": "/ubs/?$",
       "dest": "/api/index.php?portal=ubs"
     },
