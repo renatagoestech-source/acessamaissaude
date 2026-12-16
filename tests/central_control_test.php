@@ -33,4 +33,16 @@ if (!str_contains($entry, "rtrim(\$requestPath, '/') === '/central-controle'")
     throw new RuntimeException('A rota da Central não está ligada à página de entrada.');
 }
 
+$centralApi = file_get_contents(__DIR__ . '/../central_control_api.php');
+$centralUi = file_get_contents(__DIR__ . '/../central-control.js');
+if (!str_contains($entry, 'href="/central-controle"')
+    || !str_contains($centralApi, "'active_subscriptions'")
+    || !str_contains($centralApi, "'plans_breakdown'")
+    || !str_contains($centralApi, 'pl.nome AS plano_nome')
+    || !str_contains($centralUi, 'Contas ativas')
+    || !str_contains($centralUi, 'Suspender')
+    || !str_contains($centralUi, 'Sem assinatura associada')) {
+    throw new RuntimeException('Dashboard explicativo, planos associados ou gestão de cadastros ausentes.');
+}
+
 echo "Central control tests: OK\n";
