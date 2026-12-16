@@ -512,6 +512,7 @@ function testClinicalFrontendContract() {
   assert.match(js, /const id=a\.consultaId\?\?a\.id\?\?''/);
   assert.match(js, /function normalizeClinicalRecord\(/);
   assert.match(js, /function clinicalDocumentHtml\(/);
+  assert.match(js, /const body=\{patient_id:Number\(p\.id\),tipo:type,/, 'O payload clínico deve usar o parâmetro type; uma referência nua a tipo interrompe o clique sem enviar a requisição.');
   assert.match(js, /escapeHTML\(p\.nome/);
   assert.match(js, /escapeHTML\(i\.medicamento/);
   assert.match(js, /rodape_documento:/);
