@@ -462,7 +462,7 @@ body:has(#portalChooserSection:not(.hidden)) .site-footer p { color: rgba(255,25
 .patient-storage-notice{margin:10px 0;border-left:4px solid #d9a83d}
 .patient-storage-notice strong{color:#16474b}
 @media(max-width:1050px){.patient-workspace{grid-template-columns:1fr}.patient-directory,.patient-profile{width:100%}}
-@media(max-width:600px){.patient-directory,.patient-profile{padding:14px;border-radius:14px}.patient-list-card{align-items:flex-start;flex-direction:column}.patient-list-card .btn{width:100%}.patient-detail-grid,.patient-inline-form{grid-template-columns:1fr}.patient-detail-wide{grid-column:auto}.patient-profile-heading h3{font-size:19px}.patient-profile-tabs{flex-wrap:nowrap;overflow-x:auto}.patient-profile-tabs button{padding:9px 10px}.patient-form-actions{flex-wrap:wrap}}
+@media(max-width:600px){.patient-directory,.patient-profile{padding:14px;border-radius:14px}.patient-list-card{align-items:flex-start;flex-direction:column}.patient-list-card .btn{width:100%}.patient-detail-grid,.patient-inline-form{grid-template-columns:1fr}.patient-detail-wide{grid-column:auto}.patient-profile-heading h3{font-size:19px}.patient-profile-tabs{flex-wrap:wrap;overflow-x:visible}.patient-profile-tabs button{flex:1 1 calc(50% - 6px);padding:9px 10px;text-align:left;white-space:normal}.patient-form-actions{flex-wrap:wrap}}
 
 /* Portal profissional: navegação lateral fixa, estados pastel e painel personalizável. */
 .app-shell.professional-mode .professional-tabs{display:none}

@@ -193,8 +193,15 @@ async function api(action, options = {}) {
     delete config.__retryProfessionalSession;
     config.credentials = "same-origin";
     const method = String(config.method || "GET").toUpperCase();
-    const patientWriteActions = ["professional_add_patient_event", "professional_patient_upload_document"];
-    const csrfRequired = method === "POST" && action !== "asaas_webhook" && (!action.startsWith("professional_") || patientWriteActions.includes(action));
+    const professionalWriteActions = [
+        "professional_add_patient_event",
+        "professional_patient_upload_document",
+        "professional_clinical_save",
+        "professional_clinical_finalize",
+        "professional_clinical_cancel_prescription",
+        "professional_clinical_printed"
+    ];
+    const csrfRequired = method === "POST" && action !== "asaas_webhook" && (!action.startsWith("professional_") || professionalWriteActions.includes(action));
     if (csrfRequired) config.headers["X-CSRF-Token"] = await obterTokenCSRF();
     if (config.body instanceof FormData) {
         // O navegador define automaticamente o Content-Type e o boundary.

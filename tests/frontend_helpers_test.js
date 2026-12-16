@@ -24,6 +24,11 @@ assert.match(js, /function alterarSenhaDesenvolvedor\(/, 'O formulário deve val
 assert.match(apiSource, /case 'admin_change_password'/, 'A API deve expor a ação de troca de senha protegida.');
 assert.match(apiSource, /password_verify\(\$currentPassword, \$currentHash\)/, 'A API deve exigir e verificar a senha atual.');
 assert.match(apiSource, /password_hash\(\$newPassword, PASSWORD_DEFAULT\)/, 'A API deve armazenar somente o hash da nova senha.');
+const clinicalWriteActions = ['professional_add_patient_event', 'professional_patient_upload_document', 'professional_clinical_save', 'professional_clinical_finalize', 'professional_clinical_cancel_prescription', 'professional_clinical_printed'];
+for (const action of clinicalWriteActions) {
+  assert.match(js, new RegExp(`"${action}"`), `O frontend deve enviar CSRF para ${action}.`);
+  assert.match(apiSource, new RegExp(`'${action}'`), `O backend deve proteger ${action} com CSRF.`);
+}
 assert.match(html, /id="secAdminEstado"[\s\S]*id="secAdminCidade"/, 'O desenvolvedor deve definir UF e cidade ao criar uma Secretaria.');
 assert.match(js, /function carregarMunicipiosSecretaria\(/, 'O seletor de cidade deve oferecer municípios ao escolher a UF.');
 assert.match(apiSource, /INSERT INTO administradores \(usuario,senha_hash,tipo,ubs_id,cidade,estado\)/, 'A localização escolhida deve ser salva na conta da Secretaria.');
