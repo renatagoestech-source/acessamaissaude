@@ -520,6 +520,10 @@ function testClinicalFrontendContract() {
   assert.match(js, /patientProfileRequestToken=0/);
   assert.match(js, /requestToken!==patientProfileRequestToken/);
   assert.match(js, /function confirmDiscardClinicalEditors\(/);
+  for (const helper of ['professional_clinical_records','clinical_normalize_content','clinical_check_consulta','clinical_brand']) {
+    assert.match(apiSource, new RegExp(`function ${helper}\\(`), `O backend deve definir ${helper}, usada pelo fluxo clínico.`);
+  }
+  assert.match(apiSource, /'anamneses'=>\$anamneses,'receituarios'=>\$receituarios,'marca'=>clinical_brand/, 'A leitura clínica deve devolver as duas listas e os dados de marca esperados pelo frontend.');
   assert.match(apiSource, /function clinical_audit\([\s\S]*INSERT INTO auditoria/);
   assert.match(apiSource, /if\(\$status!=='finalizado'\)/, 'A API não deve permitir imprimir um documento já substituído por retificação.');
   const historyStart = js.indexOf('function clinicalStatus(');

@@ -547,6 +547,45 @@ function professional_update_settings(PDO $pdo,array $data): never {
 }
 function clinical_table(string $tipo): string { if($tipo==='anamnese')return 'anamnese_profissionais'; if($tipo==='receituario')return 'receituarios_profissionais'; json_response(['success'=>false,'message'=>'Tipo clínico inválido.'],422); }
 function clinical_decode_row(array $r): array { $content=json_decode((string)$r['conteudo'],true);$brand=$r['marca_snapshot']===null?null:json_decode((string)$r['marca_snapshot'],true);return ['id'=>(int)$r['id'],'consultaId'=>$r['consulta_id'],'status'=>$r['status'],'conteudo'=>is_array($content)?$content:[],'marcaSnapshot'=>is_array($brand)?$brand:null,'retificaId'=>$r['retifica_id']===null?null:(int)$r['retifica_id'],'cancelamentoMotivo'=>$r['cancelamento_motivo']??null,'criadoEm'=>$r['criado_em'],'atualizadoEm'=>$r['atualizado_em'],'finalizadoEm'=>$r['finalizado_em']]; }
+function clinical_text_value(array $data,string $key,int $max): string {
+    $value=$data[$key]??'';
+    if(!is_scalar($value))json_response(['success'=>false,'message'=>'Conteúdo clínico inválido.'],422);
+    $value=trim((string)$value);$length=function_exists('mb_strlen')?mb_strlen($value,'UTF-8'):strlen($value);
+    if($length>$max)json_response(['success'=>false,'message'=>'Um dos campos excede o limite permitido.'],422);
+    return $value;
+}
+function clinical_normalize_content(string $type,array $content): array {
+    if($type==='anamnese'){
+        $limits=['queixa_principal'=>2000,'historia_atual'=>10000,'antecedentes'=>5000,'alergias'=>3000,'medicamentos'=>3000,'exame_avaliacao'=>10000,'conduta'=>10000];$normalized=[];
+        foreach($limits as $key=>$max)$normalized[$key]=clinical_text_value($content,$key,$max);
+        return $normalized;
+    }
+    if($type!=='receituario')json_response(['success'=>false,'message'=>'Tipo clínico inválido.'],422);
+    $items=$content['itens']??$content['items']??[];if(!is_array($items)||count($items)>50)json_response(['success'=>false,'message'=>'Lista de medicamentos inválida.'],422);
+    $limits=['medicamento'=>200,'apresentacao'=>250,'dose'=>500,'via'=>100,'frequencia'=>500,'duracao'=>200,'quantidade'=>100,'instrucoes'=>1000];$normalizedItems=[];
+    foreach($items as $item){if(!is_array($item))json_response(['success'=>false,'message'=>'Item de prescrição inválido.'],422);$normalized=[];foreach($limits as $key=>$max)$normalized[$key]=clinical_text_value($item,$key,$max);$normalizedItems[]=$normalized;}
+    return ['observacoes'=>clinical_text_value($content,'observacoes',5000),'itens'=>$normalizedItems];
+}
+function clinical_check_consulta(PDO $pdo,int $professionalId,int $patientId,?string $consulta): void {
+    if($consulta===null)return;
+    $q=$pdo->prepare('SELECT 1 FROM consultas_profissionais WHERE id=? AND profissional_id=? AND paciente_id=?');$q->execute([$consulta,$professionalId,$patientId]);
+    if(!$q->fetchColumn())json_response(['success'=>false,'message'=>'A consulta seleccionada não pertence a este paciente e profissional.'],422);
+}
+function clinical_brand(PDO $pdo,int $professionalId): array {
+    $q=$pdo->prepare('SELECT nome,cnpj,especialidade,registro_profissional,telefone,whatsapp,email,endereco,cor_primaria,logo_arquivo,rodape_documento FROM profissionais WHERE id=? LIMIT 1');
+    $q->execute([$professionalId]);$row=$q->fetch();if(!is_array($row))return [];
+    return ['nome'=>$row['nome']??'','cnpj'=>$row['cnpj']??'','especialidade'=>$row['especialidade']??'','registroProfissional'=>$row['registro_profissional']??'','telefone'=>$row['telefone']??'','whatsapp'=>$row['whatsapp']??'','email'=>$row['email']??'','endereco'=>$row['endereco']??'','corPrimaria'=>$row['cor_primaria']??'','logoArquivo'=>$row['logo_arquivo']??'','rodapeDocumento'=>$row['rodape_documento']??''];
+}
+function professional_clinical_records(PDO $pdo): never {
+    $s=require_professional();$patient=(int)($_GET['patient_id']??0);
+    if($patient<1)json_response(['success'=>false,'message'=>'Paciente não informado.'],422);
+    assert_prof_patient($pdo,(int)$s['id'],$patient);
+    $anamnesis=$pdo->prepare('SELECT id,consulta_id,status,conteudo,marca_snapshot,retifica_id,NULL AS cancelamento_motivo,criado_em,atualizado_em,finalizado_em FROM anamnese_profissionais WHERE profissional_id=? AND paciente_id=? ORDER BY criado_em DESC,id DESC LIMIT 100');
+    $anamnesis->execute([$s['id'],$patient]);$prescriptions=$pdo->prepare('SELECT id,consulta_id,status,conteudo,marca_snapshot,retifica_id,cancelamento_motivo,criado_em,atualizado_em,finalizado_em FROM receituarios_profissionais WHERE profissional_id=? AND paciente_id=? ORDER BY criado_em DESC,id DESC LIMIT 100');
+    $prescriptions->execute([$s['id'],$patient]);$anamneses=array_map('clinical_decode_row',$anamnesis->fetchAll());$receituarios=array_map('clinical_decode_row',$prescriptions->fetchAll());
+    audit_professional_event($pdo,(int)$s['id'],'registos_clinicos_consultados','anamnese_profissionais',(string)$patient,['anamneses'=>count($anamneses),'receituarios'=>count($receituarios)]);
+    json_response(['success'=>true,'anamneses'=>$anamneses,'receituarios'=>$receituarios,'marca'=>clinical_brand($pdo,(int)$s['id'])]);
+}
 function clinical_audit(PDO $pdo,int $professional,int $id,string $type,string $action): void {
     $details=json_encode(['tipo'=>$type,'id'=>$id,'acao'=>$action],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
     if($details===false)throw new RuntimeException('Não foi possível serializar a auditoria clínica.');
